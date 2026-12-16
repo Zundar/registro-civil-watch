@@ -232,8 +232,14 @@ def test_same_queue_cannot_send_concurrent_requests_with_different_state_files(m
         assert not calls
         calls.append("request")
         assert main(["check-once", str(second)]) == 1
+        assert main(["run", str(second)]) == 130
         return Reading(CLOSED)
 
+    def stop_after_backoff(seconds):
+        assert seconds == 120
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("registro_civil_watch.__main__.sleep", stop_after_backoff)
     monkeypatch.setattr(CalendarClient, "check", check)
     assert main(["check-once", str(first)]) == 0
     assert calls == ["request"]
@@ -298,10 +304,13 @@ def test_cli_continuously_reports_new_times_and_applies_backoff(monkeypatch, tmp
     ]
 
 
-def test_after_new_year_a_stale_weekday_is_not_moved_a_year_forward():
+@pytest.mark.parametrize(
+    "label", ["jueves 31 de diciembre - 09:30", "31 de diciembre - 09:30"],
+)
+def test_after_new_year_an_unverified_label_is_not_moved_a_year_forward(label):
     calendar = load_config(EXAMPLE).calendar
     january = NOW.replace(year=2027, month=1, day=1)
-    old_label = page(button("jueves 31 de diciembre - 09:30"))
+    old_label = page(button(label))
 
     assert parse_calendar(old_label, calendar, january).status == UNKNOWN
 
@@ -327,3 +336,9 @@ def test_queue_identity_uses_sae_parameters_regardless_of_query_order(tmp_path):
     changed = tmp_path / "config.yaml"
     changed.write_text(EXAMPLE.read_text().replace("?e=9&a=82", "?unused=1&a=82&e=9"))
     assert queue_key(first) == queue_key(load_config(changed))
+
+
+def test_explicit_year_can_be_verified_without_a_weekday():
+    assert parse(page(button("1 de enero de 2027 - 09:30"))).slots == (
+        NOW.replace(year=2027, month=1, day=1, minute=30),
+    )

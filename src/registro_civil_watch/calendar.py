@@ -86,7 +86,7 @@ def parse_slot(text: str, now: datetime) -> datetime | None:
         return None
     weekday, day, month_label, year_label, hour, minute = match.groups()
     month = MONTHS.get(month_label)
-    if month is None:
+    if month is None or (weekday is None and year_label is None):
         return None
     year = int(year_label) if year_label else now.year + (month < now.month)
     try:
