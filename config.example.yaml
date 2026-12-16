@@ -1,0 +1,36 @@
+version: 4
+timezone: America/Montevideo
+schedule:
+  poll_seconds: 60
+  session_check_seconds: 600
+calendar:
+  url: https://sae.mec.gub.uy/sae/agendarReserva/Paso1.xhtml?e=9&a=82
+  expected_title: Inscripción Extranjeros Exclusiva para Titulares
+  office_id: '213'
+  office_label: Oficina Tramite Extranjeros - Av. Uruguay 933
+  booking_url: https://bpmgob.mec.gub.uy/etapas/inbox
+booking:
+  mode: notify_only
+  auto_payment: false
+session:
+  enabled: false
+http:
+  timeout_seconds: 15
+  max_bytes: 2097152
+  max_backoff_minutes: 60
+  tls_intermediates: null
+  warn_expiry_days: 30
+state:
+  database: ./data/state.sqlite3
+  history_days: 30
+notifications:
+  notify_on_first_open: true
+  notify_on_new_slots: true
+  notify_on_reopen: true
+  notify_on_close: false
+  error_after_consecutive_failures: 3
+  notify_on_recovery: true
+  heartbeat_enabled: false
+  channels: [console]
+recovery:
+  agent_enabled: false

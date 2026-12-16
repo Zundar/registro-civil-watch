@@ -1,0 +1,22 @@
+[project]
+name = "registro-civil-watch"
+version = "0.1.0"
+description = "Watch the public appointment calendar for Uruguay's Registro Civil."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.12,<3", "PyYAML>=6.0.2,<7"]
+
+[project.scripts]
+registro-civil-watch = "registro_civil_watch.__main__:main"
+
+[build-system]
+requires = ["uv_build==0.10.12"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["coverage>=7,<8", "pytest>=8,<10"]
+
+[tool.coverage.run]
+source = ["registro_civil_watch"]

@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+/config.yaml
+/config.local.yaml
+/data/
+.venv/
+__pycache__/
+.pytest_cache/
+.coverage
+coverage.xml
+.metrics/
+target/
+dist/

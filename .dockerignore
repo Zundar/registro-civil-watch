@@ -1,0 +1,9 @@
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!config.example.yaml
+!src/
+!src/registro_civil_watch/
+!src/registro_civil_watch/*.py
