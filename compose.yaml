@@ -1,7 +1,6 @@
 services:
   watcher:
     build: .
-    network_mode: none
     volumes:
       - ./config.example.yaml:/config/config.yaml:ro
       - state:/config/data

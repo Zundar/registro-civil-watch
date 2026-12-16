@@ -1,22 +1,64 @@
 import argparse
+from datetime import datetime
 from pathlib import Path
+import sqlite3
 import sys
+from time import sleep
+from zoneinfo import ZoneInfo
 
-from .config import ConfigError, load_config
+from .calendar import UNKNOWN
+from .config import Config, ConfigError, load_config
+from .monitor import CalendarClient, SnapshotStore, exclusive_watcher, monitor
+
+
+def run_calendar(config: Config, once: bool) -> int:
+    zone = ZoneInfo(config.timezone)
+    client = CalendarClient(config)
+    office = f"{config.calendar.url} | {config.calendar.office_id} | {config.calendar.expected_title}"
+    last_status = None
+    with exclusive_watcher(config.state.database), SnapshotStore(config.state.database, office) as store:
+        def check():
+            nonlocal last_status
+            reading = client.check(datetime.now(zone))
+            changes = store.record(reading)
+            if once or reading.status != last_status or changes.added or changes.removed:
+                suffix = f" ({reading.reason})" if reading.reason else ""
+                print(reading.status + suffix, flush=True)
+                slots = reading.slots if once else changes.added
+                for slot in slots:
+                    print(f"  {slot.isoformat(timespec='minutes')}", flush=True)
+            last_status = reading.status
+            return reading
+
+        if once:
+            return int(check().status == UNKNOWN)
+        monitor(check, sleep, config.schedule.poll_seconds, config.http.max_backoff_minutes * 60)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Uruguay Registro Civil appointment watcher")
-    commands = parser.add_subparsers(required=True)
-    check = commands.add_parser("check-config", help="validate a v4 monitor configuration")
-    check.add_argument("config", type=Path, metavar="YAML")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command, help_text in (
+        ("check-config", "validate a v4 monitor configuration"),
+        ("check-once", "read the public calendar once"),
+        ("run", "watch the public calendar continuously"),
+    ):
+        commands.add_parser(command, help=help_text).add_argument("config", type=Path, metavar="YAML")
     args = parser.parse_args(argv)
 
     try:
         config = load_config(args.config)
+        if args.command != "check-config":
+            return run_calendar(config, once=args.command == "check-once")
     except ConfigError as error:
         print(error, file=sys.stderr)
         return 2
+    except (OSError, sqlite3.Error):
+        print("Cannot access the calendar state database.", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
     print(f"Configuration OK ({config.booking.mode}, {', '.join(config.notifications.channels)}).")
     return 0
 

@@ -1,6 +1,6 @@
 # Registro Civil Watch
 
-Portable setup for watching Uruguay's public Registro Civil appointment calendar for holders of foreign birth certificates. The current CLI validates the monitor configuration and exits. Its configuration check operates offline.
+Watch Uruguay's public Registro Civil appointment calendar for holders of foreign birth certificates. The default v4 configuration reports availability changes to the console.
 
 ## Run from source
 
@@ -11,7 +11,14 @@ uv sync --locked --no-dev
 uv run --locked --no-dev registro-civil-watch check-config config.example.yaml
 ```
 
-The command prints `Configuration OK (notify_only, console).` and returns exit status 0. An unreadable file or invalid setting returns exit status 2 and prints a diagnostic to stderr.
+The configuration check runs offline and returns exit status 2 for an unreadable file or invalid setting. Use `check-once` to make one public GET, or `run` to watch continuously.
+
+```sh
+uv run --locked --no-dev registro-civil-watch check-once config.example.yaml
+uv run --locked --no-dev registro-civil-watch run config.example.yaml
+```
+
+The watcher distinguishes `OPEN`, `CLOSED`, and `UNKNOWN`. Verified observations update the SQLite snapshot. An uncertain response preserves the previous slot list. The continuous watcher waits 60 seconds after each successful check by default and backs off after errors while respecting `Retry-After`. Stop it with Ctrl-C.
 
 ## Run in a container
 
@@ -20,7 +27,7 @@ docker compose build
 docker compose run --rm watcher
 ```
 
-Compose mounts the sample YAML read-only and keeps the state directory on a named volume. The check runs with the image's unprivileged user and with networking disabled.
+Compose mounts the sample YAML read-only and keeps the state directory on a named volume. The default command checks the sample configuration offline as an unprivileged user. Use `docker compose run --rm watcher run /config/config.yaml` to watch continuously.
 
 ## Configuration
 
@@ -35,9 +42,9 @@ Copy `config.example.yaml` to `config.yaml` before editing. The v4 YAML uses the
 | `booking`, `session`, `recovery` | Monitor mode with booking, session work, and model recovery disabled |
 | `notifications` | Console channel, change flags, and error threshold |
 
-Relative database and TLS paths resolve against the directory of the YAML file. The check rejects unknown or duplicate keys, explicit YAML tags, and values of the wrong type.
+Relative database and TLS paths resolve against the directory of the YAML file. If the server omits intermediate certificates, set `http.tls_intermediates` to a PEM file of intermediates obtained from the issuing CA. The watcher still validates the hostname and requires a chain to a system-trusted root. In Compose, mount the PEM and your configuration read-only. The check rejects unknown or duplicate keys, explicit YAML tags, and values of the wrong type.
 
-Store integration credentials and the application identifier in environment variables when using integrations that require them. The blank `.env.example` lists their names. Keep filled env files, browser profiles, state, and documents outside version control and container build contexts. The configuration check requires no credentials and never opens the calendar or the inbox.
+Store integration credentials and the application identifier in environment variables when using integrations that require them. The blank `.env.example` lists their names. Keep filled env files, browser profiles, state, and documents outside version control and container build contexts. Public monitoring requires no credentials and reads only the public calendar.
 
 ## Test
 
