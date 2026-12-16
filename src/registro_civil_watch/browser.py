@@ -24,18 +24,24 @@ def private_profile(path: Path) -> None:
             raise ConfigError("The browser profile directory must be private to the current user.")
 
 
+class ProfileBusy(ConfigError):
+    """Another browser command holds the dedicated profile."""
+
+
 @contextmanager
-def profile_control(settings: Session):
+def profile_control(settings: Session, timeout: int = 10):
     if not settings.enabled:
         raise ConfigError("Enable session.enabled to use browser commands.")
     private_profile(settings.profile_path)
     control_file = settings.profile_path / "watcher-control.sqlite3"
     try:
-        with closing(sqlite3.connect(control_file, timeout=10)) as db, db:
+        with closing(sqlite3.connect(control_file, timeout=timeout)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS control (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
             yield db
-    except sqlite3.Error:
+    except sqlite3.Error as error:
+        if getattr(error, "sqlite_errorcode", None) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+            raise ProfileBusy("The dedicated browser is busy.") from None
         raise ConfigError("Cannot access the browser control state.") from None
 
 
@@ -139,6 +145,8 @@ def browser_command(command: str, settings: Session) -> int:
         print("Manual control active. Open the dedicated Registro Civil Watch tab.")
     elif command == "browser-resume":
         with profile_control(settings) as db:
+            if get_control(db, "manual") == "active":
+                set_control(db, "mec_login", "returned")
             set_control(db, "manual", "released")
         print("Manual control released.")
     else:

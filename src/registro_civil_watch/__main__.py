@@ -10,6 +10,7 @@ from .browser import browser_command
 from .calendar import UNKNOWN
 from .config import Config, ConfigError, load_config
 from .monitor import CalendarClient, QueueGate, SnapshotStore, monitor, queue_key
+from .session import SessionStatus, inspect_session
 
 
 def run_calendar(config: Config, once: bool) -> int:
@@ -38,6 +39,20 @@ def run_calendar(config: Config, once: bool) -> int:
     return 0
 
 
+def run_session(config: Config, once: bool) -> int:
+    previous = None
+    while True:
+        result = inspect_session(config)
+        if once or (result.announce and result.status != previous):
+            print(result.status, flush=True)
+        if result.recovered:
+            run_calendar(config, once=True)
+        if once:
+            return int(result.status != SessionStatus.AGENDA_READY)
+        previous = result.status
+        sleep(config.schedule.session_check_seconds)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Uruguay Registro Civil appointment watcher")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -48,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
         ("browser-check", "check JavaScript in the dedicated browser"),
         ("browser-handoff", "reserve the dedicated browser tab for manual use"),
         ("browser-resume", "release manual control of the dedicated browser"),
+        ("session-check", "read the existing MEC stage once"),
+        ("session-watch", "check the MEC inbox periodically while idle"),
     ):
         commands.add_parser(command, help=help_text).add_argument("config", type=Path, metavar="YAML")
     args = parser.parse_args(argv)
@@ -56,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config(args.config)
         if args.command.startswith("browser-"):
             return browser_command(args.command, config.session)
+        if args.command.startswith("session-"):
+            return run_session(config, once=args.command == "session-check")
         if args.command != "check-config":
             return run_calendar(config, once=args.command == "check-once")
     except ConfigError as error:
