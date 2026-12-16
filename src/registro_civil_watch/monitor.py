@@ -121,7 +121,7 @@ class QueueGate:
         self.database = directory / f"{queue}.sqlite3"
         self.interval = interval
 
-    def check(self, fetch, now: datetime) -> Reading:
+    def check(self, fetch, now: datetime, *, accept_since: float | None = None) -> Reading:
         with closing(sqlite3.connect(self.database, timeout=0)) as db, db:
             try:
                 db.execute("BEGIN IMMEDIATE")
@@ -130,14 +130,22 @@ class QueueGate:
                     return Reading(UNKNOWN, reason="queue request already in progress")
                 raise
             db.execute("CREATE TABLE IF NOT EXISTS next_poll (deadline REAL NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS last_reading (started_at REAL NOT NULL, status TEXT NOT NULL)")
             pending = db.execute("SELECT deadline FROM next_poll").fetchone()
             current = time()
+            if accept_since is not None:
+                recent = db.execute("SELECT status FROM last_reading WHERE started_at >= ?", (accept_since,)).fetchone()
+                if recent:
+                    return Reading(recent[0], reason="queue already checked")
             if pending and pending[0] > current:
                 return Reading(UNKNOWN, retry_after=ceil(pending[0] - current), reason="queue cooldown")
             reading = fetch(now)
             deadline = time() + max(self.interval, reading.retry_after)
             db.execute("DELETE FROM next_poll")
             db.execute("INSERT INTO next_poll VALUES (?)", (deadline,))
+            if reading.status != UNKNOWN:
+                db.execute("DELETE FROM last_reading")
+                db.execute("INSERT INTO last_reading VALUES (?, ?)", (current, reading.status))
             return reading
 
 

@@ -248,6 +248,20 @@ def test_same_queue_cannot_send_concurrent_requests_with_different_state_files(m
     assert calls == ["request"]
 
 
+def test_post_recovery_public_observation_can_satisfy_recovery_during_cooldown(monkeypatch, tmp_path):
+    from registro_civil_watch.monitor import QueueGate
+
+    clock = iter([100, 100, 101, 170, 170, 171])
+    monkeypatch.setattr("registro_civil_watch.monitor.time", lambda: next(clock))
+    gate = QueueGate(tmp_path, "test", 60)
+
+    assert gate.check(lambda _now: Reading(CLOSED), NOW).status == CLOSED
+    assert gate.check(None, NOW, accept_since=101).status == UNKNOWN
+    assert gate.check(lambda _now: Reading(CLOSED), NOW).status == CLOSED
+    restarted = QueueGate(tmp_path, "test", 60)
+    assert restarted.check(None, NOW, accept_since=101).status == CLOSED
+
+
 def test_partial_payload_and_ambiguous_times_preserve_the_previous_snapshot(tmp_path):
     first = button("viernes 1 de enero - 09:30")
     second = button("viernes 1 de enero - 09:45")

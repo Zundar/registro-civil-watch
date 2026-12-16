@@ -5,6 +5,7 @@ from enum import StrEnum
 import os
 import re
 import sqlite3
+from time import time
 import unicodedata
 from urllib.parse import urljoin, urlsplit
 
@@ -32,7 +33,7 @@ class SessionReading:
     status: SessionStatus
     agenda_url: str | None = field(default=None, repr=False)
     announce: bool = True
-    recovered: bool = False
+    recovered_at: float | None = None
 
 
 def application_id() -> str | None:
@@ -108,7 +109,12 @@ def read_inbox(page, config: Config, stage_id: str | None) -> SessionReading:
         response = page.goto(MEC_INBOX, wait_until="domcontentloaded", timeout=15_000)
         status = classify_inbox(page.url, response.status if response else None)
         if status == SessionStatus.INBOX_UNVERIFIED:
-            return match_agenda(page.content(), stage_id, MEC_INBOX)
+            html = page.evaluate(
+                "(inbox) => location.href === inbox ? document.documentElement.outerHTML : null", MEC_INBOX,
+            )
+            if html is None:
+                return SessionReading(SessionStatus.UNAVAILABLE)
+            return match_agenda(html, stage_id, MEC_INBOX)
         return SessionReading(status)
     except Error:
         return SessionReading(SessionStatus.UNAVAILABLE)
@@ -128,18 +134,26 @@ def read_and_record_session(config: Config, db: sqlite3.Connection) -> SessionRe
     if reading.status == SessionStatus.LOGIN_REQUIRED:
         set_control(db, "mec_login", "required")
     elif reading.status == SessionStatus.AGENDA_READY:
-        recovery_pending = previous in {"returned", "calendar_pending"}
-        set_control(db, "mec_login", "calendar_pending" if recovery_pending else "verified")
+        if previous == "returned":
+            set_control(db, "mec_recovery_at", str(time()))
+            set_control(db, "mec_login", "calendar_pending")
+        elif previous != "calendar_pending":
+            set_control(db, "mec_login", "verified")
+            return reading
         return SessionReading(
-            reading.status, agenda_url=reading.agenda_url, recovered=recovery_pending,
+            reading.status, agenda_url=reading.agenda_url, recovered_at=float(get_control(db, "mec_recovery_at")),
         )
     return reading
 
 
-def complete_recovery(config: Config) -> None:
+def complete_recovery(config: Config, recovered_at: float) -> None:
     try:
         with profile_control(config.session, timeout=0) as db:
-            if get_control(db, "manual") != "active" and get_control(db, "mec_login") == "calendar_pending":
+            if (
+                get_control(db, "manual") != "active"
+                and get_control(db, "mec_login") == "calendar_pending"
+                and get_control(db, "mec_recovery_at") == str(recovered_at)
+            ):
                 set_control(db, "mec_login", "verified")
     except ProfileBusy:
         pass

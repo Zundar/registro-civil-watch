@@ -17,7 +17,7 @@ def calendar_reader(config: Config):
     zone = ZoneInfo(config.timezone)
     client = CalendarClient(config)
     gate = QueueGate(config.state.coordination_directory, queue_key(config), config.schedule.poll_seconds)
-    return lambda: gate.check(client.check, datetime.now(zone))
+    return lambda accept_since=None: gate.check(client.check, datetime.now(zone), accept_since=accept_since)
 
 
 def report_calendar(reading, slots) -> None:
@@ -47,21 +47,23 @@ def run_calendar(config: Config, once: bool) -> int:
     return 0
 
 
-def recheck_calendar(config: Config) -> None:
-    reading = calendar_reader(config)()
+def recheck_calendar(config: Config, recovered_at: float) -> None:
+    reading = calendar_reader(config)(recovered_at)
     report_calendar(reading, reading.slots)
     if reading.status != UNKNOWN:
-        complete_recovery(config)
+        complete_recovery(config, recovered_at)
 
 
 def run_session(config: Config, once: bool) -> int:
+    if config.session.connection != "external_cdp":
+        raise ConfigError("Use dedicated external Chrome for MEC session checks and manual handoff.")
     previous = None
     while True:
         result = inspect_session(config)
-        if once or (result.announce and result.status != previous):
+        if once or (result.announce and (result.status != previous or result.status == SessionStatus.LOGIN_REQUIRED)):
             print(result.status, flush=True)
-        if result.recovered:
-            recheck_calendar(config)
+        if result.recovered_at is not None:
+            recheck_calendar(config, result.recovered_at)
         if once:
             return int(result.status != SessionStatus.AGENDA_READY)
         previous = result.status

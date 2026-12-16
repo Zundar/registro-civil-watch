@@ -35,6 +35,7 @@ def test_network_errors_and_unexpected_pages_are_not_login_required():
     assert classify_inbox(INBOX, None) == SessionStatus.UNAVAILABLE
     assert classify_inbox(INBOX, 503) == SessionStatus.UNAVAILABLE
     assert classify_inbox("https://example.invalid/autenticacion/login_saml", 200) == SessionStatus.UNAVAILABLE
+    assert classify_inbox("https://someone@auth.iduruguay.gub.uy/login", 200) == SessionStatus.UNAVAILABLE
 
 
 def test_agenda_binding_deduplicates_two_links_in_one_row_without_clicking():
@@ -116,10 +117,10 @@ def test_login_notice_is_persisted_and_only_resume_rechecks_the_inbox(monkeypatc
     assert main(["browser-resume", str(path)]) == 0
     assert session.inspect_session(config).status == SessionStatus.UNAVAILABLE
     recovered = session.inspect_session(config)
-    assert recovered.status == SessionStatus.AGENDA_READY and recovered.recovered
-    assert session.inspect_session(load_config(path)).recovered
-    session.complete_recovery(config)
-    assert not session.inspect_session(config).recovered
+    assert recovered.status == SessionStatus.AGENDA_READY and recovered.recovered_at is not None
+    assert session.inspect_session(load_config(path)).recovered_at == recovered.recovered_at
+    session.complete_recovery(config, recovered.recovered_at)
+    assert session.inspect_session(config).recovered_at is None
     assert calls == ["inbox"] * 5
 
 
@@ -130,33 +131,39 @@ def test_periodic_session_checks_wait_and_recheck_calendar_after_recovery(monkey
 
     source = Path(__file__).resolve().parents[1] / "config.example.yaml"
     path = tmp_path / "config.yaml"
-    path.write_text(source.read_text())
+    path.write_text(source.read_text().replace(
+        "session:\n", "session:\n  connection: external_cdp\n  cdp_url: http://127.0.0.1:9222\n",
+    ))
     outcomes = iter([
         SessionReading(SessionStatus.LOGIN_REQUIRED),
         SessionReading(SessionStatus.LOGIN_REQUIRED, announce=False),
-        SessionReading(SessionStatus.AGENDA_READY, recovered=True),
-        SessionReading(SessionStatus.AGENDA_READY, recovered=True),
+        SessionReading(SessionStatus.LOGIN_REQUIRED),
+        SessionReading(SessionStatus.AGENDA_READY, recovered_at=100),
+        SessionReading(SessionStatus.AGENDA_READY, recovered_at=100),
     ])
     calls = []
     calendar_results = iter([Reading(UNKNOWN, reason="queue cooldown"), Reading(CLOSED)])
 
     def sleep(seconds):
         calls.append(seconds)
-        if seconds == 600 and calls.count(600) == 4:
+        if seconds == 600 and calls.count(600) == 5:
             raise KeyboardInterrupt
 
-    def read_calendar(*_args):
+    def read_calendar(*_args, accept_since=None):
+        assert accept_since == 100
         calls.append("calendar")
         return next(calendar_results)
 
     monkeypatch.setattr(cli, "inspect_session", lambda _config: next(outcomes))
     monkeypatch.setattr(cli.QueueGate, "check", read_calendar)
-    monkeypatch.setattr(cli, "complete_recovery", lambda _config: calls.append("complete"))
+    monkeypatch.setattr(cli, "complete_recovery", lambda _config, _since: calls.append("complete"))
     monkeypatch.setattr(cli, "sleep", sleep)
 
     assert cli.main(["session-watch", str(path)]) == 130
-    assert calls == [600, 600, "calendar", 600, "calendar", "complete", 600]
-    assert capsys.readouterr().out.splitlines() == ["LOGIN_REQUIRED", "AGENDA_READY", "UNKNOWN (queue cooldown)", "CLOSED"]
+    assert calls == [600, 600, 600, "calendar", 600, "calendar", "complete", 600]
+    assert capsys.readouterr().out.splitlines() == [
+        "LOGIN_REQUIRED", "LOGIN_REQUIRED", "AGENDA_READY", "UNKNOWN (queue cooldown)", "CLOSED",
+    ]
 
 
 @pytest.mark.parametrize(("url", "status", "expected"), [
@@ -174,13 +181,17 @@ def test_read_inbox_only_reads_content_for_the_verified_inbox_route(monkeypatch,
 
     config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
     page = Mock(url=url)
-    page.content.return_value = inbox(row())
+    page.evaluate.return_value = inbox(row())
     page.goto.return_value = SimpleNamespace(status=status) if status is not None else None
     monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(Error=RuntimeError))
 
     assert read_inbox(page, config, "250001").status == expected
     page.goto.assert_called_once_with(INBOX, wait_until="domcontentloaded", timeout=15_000)
-    assert page.content.call_count == int(expected == SessionStatus.AGENDA_READY)
+    assert page.evaluate.call_count == int(expected == SessionStatus.AGENDA_READY)
+    if expected == SessionStatus.AGENDA_READY:
+        assert page.evaluate.call_args.args[1] == INBOX
+        page.evaluate.return_value = None
+        assert read_inbox(page, config, "250001").status == SessionStatus.UNAVAILABLE
 
 
 def test_browser_navigation_failure_is_unavailable_without_an_auth_notice(monkeypatch):
@@ -196,7 +207,7 @@ def test_browser_navigation_failure_is_unavailable_without_an_auth_notice(monkey
     monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(Error=RuntimeError))
 
     assert read_inbox(page, config, "250001").status == SessionStatus.UNAVAILABLE
-    page.content.assert_not_called()
+    page.evaluate.assert_not_called()
 
 
 def test_session_refuses_a_different_configured_inbox():
@@ -222,14 +233,22 @@ def test_recovery_read_does_not_advance_public_snapshot(monkeypatch, tmp_path, c
     path.write_text(source.read_text())
     config = load_config(path)
     slot = cli.datetime.fromisoformat("2026-12-21T10:00:00-03:00")
-    monkeypatch.setattr(cli.QueueGate, "check", lambda *_args: Reading(OPEN, slots=(slot,)))
+    monkeypatch.setattr(cli.QueueGate, "check", lambda *_args, **_kwargs: Reading(OPEN, slots=(slot,)))
     monkeypatch.setattr(cli, "monitor", lambda check, *_args: check())
-    monkeypatch.setattr(cli, "complete_recovery", lambda _config: None)
+    monkeypatch.setattr(cli, "complete_recovery", lambda _config, _since: None)
 
-    cli.recheck_calendar(config)
+    cli.recheck_calendar(config, 100)
     assert slot.isoformat(timespec="minutes") in capsys.readouterr().out
     assert cli.run_calendar(config, once=False) == 0
     assert slot.isoformat(timespec="minutes") in capsys.readouterr().out
+
+
+def test_session_check_requires_a_browser_with_manual_handoff(capsys):
+    from registro_civil_watch.__main__ import main
+
+    config = Path(__file__).resolve().parents[1] / "config.example.yaml"
+    assert main(["session-check", str(config)]) == 2
+    assert "external Chrome" in capsys.readouterr().err
 
 
 def test_relative_application_link_is_resolved_from_inbox():
