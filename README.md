@@ -106,3 +106,9 @@ docker compose config --quiet
 ## License
 
 [MIT](LICENSE).
+
+### Existing MEC reservation
+
+Before navigating to the inbox, session commands inspect the managed tab for the selected application's MEC confirmation at `/etapas/ejecutar/<id>/1`. A matching procedure title, visible pending-payment success message, valid Montevideo appointment time and reservation series/number are required. An incomplete or mismatched receipt leaves the tab untouched. The private profile's `watcher-booking.sqlite3` records the confirmation in `booking_attempt`. Keep the same profile across restarts.
+
+Once confirmed, session commands return `PENDING_PAYMENT` and stop without opening Chrome. This is the saved result, not a fresh payment or expiry check. The booking loop rejects further submissions for that application. The public calendar continues independently. No payment or cancellation action is performed.

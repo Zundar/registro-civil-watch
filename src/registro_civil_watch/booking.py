@@ -1,6 +1,6 @@
 """Persist booking intent independently of the browser control transaction."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -144,14 +144,20 @@ def book_next(
     """Run one booking pass; the portal must bind every read to the selected application."""
     try:
         with profile_control(session, timeout=0) as control:
-            if get_control(control, "manual") == "active" or get_control(control, "mec_login") == "required":
+            if get_control(control, "manual") == "active":
                 return BookingStatus.PAUSED
-            with closing(sqlite3.connect(session.profile_path / "watcher-booking.sqlite3")) as db:
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS booking_attempt (application TEXT PRIMARY KEY, "
-                    "status TEXT NOT NULL CHECK (status IN ('intent','taken','confirmed')), "
-                    "slot TEXT NOT NULL, reference TEXT)"
-                )
+            with booking_journal(session) as db:
                 return advance(db, application, now, read, submit, auto_reserve=auto_reserve)
     except ProfileBusy:
         return BookingStatus.PAUSED
+
+
+@contextmanager
+def booking_journal(session: Session):
+    with closing(sqlite3.connect(session.profile_path / "watcher-booking.sqlite3")) as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS booking_attempt (application TEXT PRIMARY KEY, "
+            "status TEXT NOT NULL CHECK (status IN ('intent','taken','confirmed')), "
+            "slot TEXT NOT NULL, reference TEXT)"
+        )
+        yield db

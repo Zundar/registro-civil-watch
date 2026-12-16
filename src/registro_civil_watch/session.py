@@ -1,15 +1,18 @@
 """Read-only MEC session checks for the existing, explicitly selected stage."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 import os
 import re
 import unicodedata
 from urllib.parse import urljoin, urlsplit
+from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 
 from .agenda import labels_path, write_labels
+from .booking import booking_journal, record
 from .browser import BrowserUnavailable, ProfileBusy, get_control, managed_page, open_browser, profile_control
 from .config import Config, ConfigError
 
@@ -24,6 +27,7 @@ class SessionStatus(StrEnum):
     UNAVAILABLE = "UNAVAILABLE"
     INBOX_UNVERIFIED = "INBOX_UNVERIFIED"
     APPLICATION_UNVERIFIED = "APPLICATION_UNVERIFIED"
+    PENDING_PAYMENT = "PENDING_PAYMENT"
     AGENDA_READY = "AGENDA_READY"
 
 
@@ -136,17 +140,62 @@ def open_agenda(page, config: Config, stage_id: str | None) -> SessionReading:
     return reading
 
 
+def read_receipt(page, url: str) -> tuple[datetime, str] | None:
+    # Read the URL and visible receipt together before any navigation can replace it.
+    fields = page.evaluate("""url => {
+        if (location.href !== url) return null;
+        const visible = selector => [...document.querySelectorAll(selector)].filter(e => e.checkVisibility());
+        const headings = visible("h1");
+        const messages = visible("p.dialogo.validacion-success");
+        if (headings.length !== 1 || messages.length !== 1) return null;
+        const message = messages[0];
+        return [headings[0].innerText, message.innerText, message.parentElement.innerText];
+    }""", url)
+    if not fields or normalize_label(fields[0]) != PROCEDURE:
+        return None
+    match = re.fullmatch(
+        r"Reserva exitosa y PENDIENTE DE PAGO (\d{2}/\d{2}/\d{4} \| \d{2}:\d{2}) hs\.",
+        " ".join(fields[1].split()),
+    )
+    references = re.findall(r"^Serie y número: ([A-Z]+-[0-9]+)$", fields[2], re.MULTILINE)
+    if not match or len(references) != 1:
+        return None
+    try:
+        slot = datetime.strptime(match[1], "%d/%m/%Y | %H:%M")
+    except ValueError:
+        return None
+    return slot.replace(tzinfo=ZoneInfo("America/Montevideo")), references[0]
+
+
+def inspect_page(config: Config, control, journal, stage_id: str | None, open_page: bool) -> SessionReading:
+    if journal.execute(
+        "SELECT 1 FROM booking_attempt WHERE application = ? AND status = 'confirmed'", (stage_id,),
+    ).fetchone():
+        return SessionReading(SessionStatus.PENDING_PAYMENT)
+    with open_browser(config.session) as context:
+        page, _created = managed_page(context, control)
+        if re.fullmatch(r"/etapas/ejecutar/[0-9]+/1/?", urlsplit(page.url).path):
+            if not stage_id:
+                return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
+            expected = urljoin(MEC_INBOX, f"/etapas/ejecutar/{stage_id}/1")
+            receipt = read_receipt(page, expected)
+            if receipt is None:
+                return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
+            record(journal, stage_id, "confirmed", *receipt)
+            return SessionReading(SessionStatus.PENDING_PAYMENT)
+        if open_page:
+            return open_agenda(page, config, stage_id)
+        return read_inbox(page, config, stage_id)
+
+
 def inspect_session(config: Config, *, open_page: bool = False) -> SessionReading:
     try:
         with profile_control(config.session, timeout=0) as db:
             if get_control(db, "manual") == "active":
                 return SessionReading(SessionStatus.PAUSED)
             stage_id = application_id()
-            with open_browser(config.session) as context:
-                page, _created = managed_page(context, db)
-                if open_page:
-                    return open_agenda(page, config, stage_id)
-                return read_inbox(page, config, stage_id)
+            with booking_journal(config.session) as journal:
+                return inspect_page(config, db, journal, stage_id, open_page)
     except ProfileBusy:
         return SessionReading(SessionStatus.PAUSED)
     except BrowserUnavailable:

@@ -64,6 +64,9 @@ def run_session(config: Config, once: bool, *, open_agenda: bool = False) -> int
     login_notified = False
     while True:
         status = inspect_session(config, open_page=open_agenda).status
+        if status == SessionStatus.PENDING_PAYMENT:
+            print(status, flush=True)
+            return 0
         if once or open_agenda:
             print(status, flush=True)
             return int(status != SessionStatus.AGENDA_READY)

@@ -100,7 +100,8 @@ def test_each_check_reads_inbox_unless_manual_or_busy(monkeypatch, tmp_path):
         yield object()
 
     monkeypatch.setattr(session, "open_browser", open_fixture)
-    monkeypatch.setattr(session, "managed_page", lambda *_args: (object(), False))
+    from types import SimpleNamespace
+    monkeypatch.setattr(session, "managed_page", lambda *_args: (SimpleNamespace(url=INBOX), False))
     monkeypatch.setattr(session, "read_inbox", lambda *_args: next(readings))
     monkeypatch.delenv("MEC_APPLICATION_ID", raising=False)
     from registro_civil_watch.browser import profile_control, set_control
