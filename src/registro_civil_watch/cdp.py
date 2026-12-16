@@ -1,13 +1,16 @@
 """Constrain Playwright CDP discovery and WebSocket upgrades to one loopback listener."""
 
-from contextlib import closing, contextmanager
-from http.client import HTTPConnection, HTTPException
+from contextlib import contextmanager
+from http.client import HTTPException, HTTPResponse
+from io import BufferedReader, RawIOBase
+from ipaddress import ip_address
 import json
 import re
 from select import select
 import socket
 from socketserver import BaseRequestHandler, ThreadingTCPServer
 from threading import Thread
+from time import monotonic
 from urllib.parse import SplitResult, urlsplit
 
 from .config import ConfigError, loopback_cdp
@@ -15,25 +18,61 @@ from .config import ConfigError, loopback_cdp
 LIMIT = 16_384
 
 
-def discover(endpoint: str) -> SplitResult:
-    try:
-        address = urlsplit(loopback_cdp(endpoint))
-        with closing(HTTPConnection(address.hostname, address.port, timeout=5)) as connection:
-            connection.request("GET", "/json/version")
-            response = connection.getresponse()
+class DeadlineReader(RawIOBase):
+    """A buffered HTTP reader that charges every receive to one deadline."""
+
+    def __init__(self, peer: socket.socket, deadline: float):
+        self.peer = peer
+        self.deadline = deadline
+
+    def makefile(self, _mode: str):
+        return BufferedReader(self)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Chrome discovery deadline elapsed")
+        self.peer.settimeout(remaining)
+        return self.peer.recv_into(buffer)
+
+
+def version_document(address: SplitResult) -> dict:
+    deadline = monotonic() + 5
+    with socket.create_connection((address.hostname, address.port), timeout=5) as peer:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Chrome discovery deadline elapsed")
+        peer.settimeout(remaining)
+        peer.sendall(f"GET /json/version HTTP/1.1\r\nHost: {address.netloc}\r\nConnection: close\r\n\r\n".encode("ascii"))
+        with HTTPResponse(DeadlineReader(peer, deadline)) as response:
+            response.begin()
             if response.status != 200:
                 raise ValueError
             data = response.read(LIMIT + 1)
-        if len(data) > LIMIT:
+    if len(data) > LIMIT:
+        raise ValueError
+    return json.loads(data)
+
+
+def discover(endpoint: str) -> SplitResult:
+    try:
+        address = urlsplit(loopback_cdp(endpoint))
+        target = urlsplit(version_document(address)["webSocketDebuggerUrl"])
+        listener = ip_address(address.hostname)
+        target_port = target.port if target.port is not None else 80
+        if target.scheme != "ws" or any(("@" in target.netloc, target.query, target.fragment)):
             raise ValueError
-        target = urlsplit(json.loads(data)["webSocketDebuggerUrl"])
-        if target.scheme != "ws" or target.netloc != address.netloc or target.query or target.fragment:
+        if (ip_address(target.hostname or ""), target_port) != (listener, address.port):
             raise ValueError
         if not re.fullmatch(r"/devtools/browser/[0-9a-f-]{36}", target.path):
             raise ValueError
     except (HTTPException, OSError, ValueError, KeyError, TypeError):
         raise ConfigError("Chrome did not provide a WebSocket on the configured loopback listener.") from None
-    return target
+    host = f"[{listener}]" if listener.version == 6 else str(listener)
+    return target._replace(netloc=f"{host}:{address.port}")
 
 
 def read_upgrade(peer: socket.socket) -> tuple[bytes, bytes]:

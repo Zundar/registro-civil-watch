@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import os
+import socket
 from pathlib import Path
 
 import pytest
@@ -182,20 +183,20 @@ def test_javascript_probe_closes_only_its_own_page():
     page.close.assert_called_once()
 
 
-def test_cdp_discovery_rejects_a_nonloopback_socket(monkeypatch):
-    from unittest.mock import Mock
-
+@pytest.mark.parametrize("destination", [
+    "ws://example.invalid:9222",
+    "ws://127.0.0.2:9222",
+    "ws://127.0.0.1:9223",
+    "wss://127.0.0.1:9222",
+    "ws://owner:secret@127.0.0.1:9222",
+])
+def test_cdp_discovery_rejects_other_destinations(monkeypatch, destination):
     from registro_civil_watch import cdp
 
-    response = Mock(status=200)
-    response.read.return_value = b'{"webSocketDebuggerUrl":"ws://example.invalid/devtools/browser/id"}'
-    connection = Mock()
-    connection.getresponse.return_value = response
-    monkeypatch.setattr(cdp, "HTTPConnection", lambda *_args, **_kwargs: connection)
-
+    path = "/devtools/browser/61f9e154-82a9-4e40-8ded-294718bfbe7f"
+    monkeypatch.setattr(cdp, "version_document", lambda _address: {"webSocketDebuggerUrl": destination + path})
     with pytest.raises(ConfigError, match="loopback"):
         cdp.discover("http://127.0.0.1:9222")
-    connection.close.assert_called_once()
 
 
 @pytest.mark.parametrize("created", [False, True])
@@ -293,19 +294,36 @@ def test_cdp_discovery_accepts_only_the_exact_local_browser_endpoint(monkeypatch
 
     from registro_civil_watch import cdp
 
-    endpoint = "http://127.0.0.1:9222"
-    socket_url = "ws://127.0.0.1:9222/devtools/browser/61f9e154-82a9-4e40-8ded-294718bfbe7f"
-    response = Mock(status=status)
-    response.read.return_value = ('{"webSocketDebuggerUrl":"' + socket_url + '"}').encode()
-    connection = Mock()
-    connection.getresponse.return_value = response
-    connect = Mock(return_value=connection)
-    monkeypatch.setattr(cdp, "HTTPConnection", connect)
+    endpoint = "http://127.0.0.1:00080"
+    path = "/devtools/browser/61f9e154-82a9-4e40-8ded-294718bfbe7f"
+    body = ('{"webSocketDebuggerUrl":"ws://127.0.0.1' + path + '"}').encode()
+    client, server = socket.socketpair()
+    with server, client:
+        server.sendall(f"HTTP/1.1 {status} Test\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+        connect = Mock(return_value=client)
+        monkeypatch.setattr(socket, "create_connection", connect)
+        if status == 200:
+            assert cdp.discover(endpoint).geturl() == "ws://127.0.0.1:80" + path
+        else:
+            with pytest.raises(ConfigError, match="loopback"):
+                cdp.discover(endpoint)
+        connect.assert_called_once_with(("127.0.0.1", 80), timeout=5)
+        assert server.recv(4096).startswith(b"GET /json/version HTTP/1.1\r\n")
 
-    if status == 200:
-        assert cdp.discover(endpoint).geturl() == socket_url
-    else:
-        with pytest.raises(ConfigError, match="loopback"):
-            cdp.discover(endpoint)
-    connect.assert_called_once_with("127.0.0.1", 9222, timeout=5)
-    connection.request.assert_called_once_with("GET", "/json/version")
+
+def test_each_read_shares_the_same_discovery_deadline(monkeypatch):
+    from unittest.mock import Mock
+
+    from registro_civil_watch import cdp
+
+    peer = Mock()
+    peer.recv_into.return_value = 1
+    now = iter([1, 4, 6])
+    monkeypatch.setattr(cdp, "monotonic", lambda: next(now))
+    reader = cdp.DeadlineReader(peer, 5)
+    assert reader.readinto(bytearray(2)) == 1
+    assert reader.readinto(bytearray(2)) == 1
+    with pytest.raises(TimeoutError, match="deadline"):
+        reader.readinto(bytearray(2))
+    assert peer.recv_into.call_count == 2
+    assert [call.args[0] for call in peer.settimeout.call_args_list] == [4, 1]
