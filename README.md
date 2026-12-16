@@ -81,7 +81,7 @@ Run `registro-civil-watch browser-handoff config.yaml` on the watcher host to re
 
 Use the dedicated external Chrome configuration above and set `MEC_APPLICATION_ID` in the environment to the existing MEC stage identifier. Use `session-check config.yaml` for one inbox check, or `session-watch config.yaml` to check periodically while the browser is idle. The default session interval is 600 seconds. A detected login requirement pauses inbox requests until the owner completes a manual handoff and resumes the watcher. The commands report status without printing the application identifier or inbox contents.
 
-When the selected stage is verified after handoff, the session command rechecks the public calendar. If the shared queue is busy or its response is uncertain, the next session poll retries. A verified public reading taken after recovery also satisfies the check.
+`session-open config.yaml` performs the same pinned-application verification and then opens the verified Agenda stage page once; it does not submit the form or pass any challenge, and it requires manual control to be released first. When the selected stage is verified after handoff, the session command rechecks the public calendar. If the shared queue is busy or its response is uncertain, the next session poll retries. A verified public reading taken after recovery also satisfies the check.
 
 ## Test
 

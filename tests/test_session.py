@@ -238,6 +238,44 @@ def test_session_refuses_a_different_configured_inbox():
     page.goto.assert_not_called()
 
 
+def test_open_agenda_navigates_only_after_the_configured_application_is_verified(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from registro_civil_watch.config import load_config
+    from registro_civil_watch.session import open_agenda
+
+    config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
+    page = Mock(url=INBOX)
+    page.evaluate.return_value = inbox(row())
+    page.goto.return_value = SimpleNamespace(status=200)
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(Error=RuntimeError))
+
+    assert open_agenda(page, config, "250001").status == SessionStatus.AGENDA_READY
+    assert [call.args[0] for call in page.goto.call_args_list] == [
+        INBOX, "https://bpmgob.mec.gub.uy/etapas/ejecutar/250001",
+    ]
+
+    page.goto.reset_mock()
+    page.evaluate.return_value = inbox(row("250002"))
+    assert open_agenda(page, config, "250001").status == SessionStatus.APPLICATION_UNVERIFIED
+    page.goto.assert_called_once_with(INBOX, wait_until="domcontentloaded", timeout=15_000)
+
+
+def test_session_open_command_dispatches_one_verified_open(monkeypatch, tmp_path):
+    from registro_civil_watch import __main__ as cli
+
+    source = Path(__file__).resolve().parents[1] / "config.example.yaml"
+    path = tmp_path / "config.yaml"
+    path.write_text(source.read_text())
+    calls = []
+    monkeypatch.setattr(cli, "run_session",
+                        lambda config, once, open_agenda=False: calls.append((once, open_agenda)) or 0)
+
+    assert cli.main(["session-open", str(path)]) == 0
+    assert calls == [(False, True)]
+
+
 def test_recovery_read_does_not_advance_public_snapshot(monkeypatch, tmp_path, capsys):
     from registro_civil_watch import __main__ as cli
     from registro_civil_watch.calendar import OPEN, Reading
