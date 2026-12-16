@@ -54,7 +54,7 @@ def classify_inbox(location: str, status: int | None) -> SessionStatus:
         return SessionStatus.LOGIN_REQUIRED
     if actual.netloc != expected.netloc:
         return SessionStatus.UNAVAILABLE
-    if actual.path.rstrip("/") == "/autenticacion/login_saml":
+    if (actual.path.rstrip("/"), status) == ("/autenticacion/login_saml", 200):
         return SessionStatus.LOGIN_REQUIRED
     if actual == expected:
         return SessionStatus.LOGIN_REQUIRED if status == 401 else SessionStatus.INBOX_UNVERIFIED

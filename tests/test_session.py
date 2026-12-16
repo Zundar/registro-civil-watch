@@ -38,6 +38,7 @@ def test_network_errors_and_unexpected_pages_are_not_login_required():
     assert classify_inbox("https://someone@auth.iduruguay.gub.uy/login", 200) == SessionStatus.UNAVAILABLE
     assert classify_inbox("https://auth.iduruguay.gub.uy:8443/login", 200) == SessionStatus.UNAVAILABLE
     assert classify_inbox("https://bpmgob.mec.gub.uy/another", 401) == SessionStatus.UNAVAILABLE
+    assert classify_inbox("https://bpmgob.mec.gub.uy/autenticacion/login_saml", 401) == SessionStatus.UNAVAILABLE
     assert classify_inbox(INBOX, 401) == SessionStatus.LOGIN_REQUIRED
 
 
