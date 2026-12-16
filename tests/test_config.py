@@ -4,7 +4,7 @@ import pytest
 import yaml
 
 from registro_civil_watch.__main__ import main
-from registro_civil_watch.config import load_config
+from registro_civil_watch.config import Config, load_config
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config.example.yaml"
 
@@ -118,3 +118,8 @@ def test_version_must_be_an_integer(tmp_path, capsys):
 
     assert main(["check-config", str(config_file)]) == 2
     assert "version" in capsys.readouterr().err
+
+def test_loaded_config_round_trips_without_losing_resolved_paths():
+    config = load_config(EXAMPLE)
+
+    assert Config.model_validate(config.model_dump()) == config

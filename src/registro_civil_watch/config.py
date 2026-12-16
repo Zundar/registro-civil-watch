@@ -51,12 +51,11 @@ def public_https_url(value: AnyHttpUrl) -> AnyHttpUrl:
 
 
 def parse_file_path(value: object) -> Path:
-    if not isinstance(value, str) or not value.strip() or "\0" in value:
-        raise ValueError("Use a non-empty file path.")
-    path = Path(value)
-    if not path.name or path.name == "..":
-        raise ValueError("Use a file path.")
-    return path
+    if isinstance(value, str) and value.strip():
+        value = Path(value)
+    if not isinstance(value, Path) or value.name in {"", ".."} or "\0" in str(value):
+        raise ValueError("Use a non-empty file path")
+    return value
 
 
 Disabled = Annotated[bool, AfterValidator(require_disabled)]
