@@ -8,8 +8,10 @@ from pydantic import (
     AnyHttpUrl,
     BaseModel,
     ConfigDict,
+    BeforeValidator,
     Field,
     PositiveInt,
+    StringConstraints,
     ValidationError,
 )
 import yaml
@@ -19,7 +21,12 @@ class ConfigError(ValueError):
     """A configuration error that can be displayed without revealing inputs."""
 
 
-class UniqueKeyLoader(yaml.SafeLoader):
+class ConfigLoader(yaml.SafeLoader):
+    def compose_node(self, parent, index):
+        if getattr(self.peek_event(), "tag", None) is not None:
+            raise yaml.YAMLError("Explicit YAML tags are unsupported.")
+        return super().compose_node(parent, index)
+
     def construct_mapping(self, node, deep=False):
         self.flatten_mapping(node)
         keys = set()
@@ -43,10 +50,19 @@ def public_https_url(value: AnyHttpUrl) -> AnyHttpUrl:
     return value
 
 
+def parse_file_path(value: object) -> Path:
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ValueError("Use a non-empty file path.")
+    path = Path(value)
+    if not path.name or path.name == "..":
+        raise ValueError("Use a file path.")
+    return path
+
+
 Disabled = Annotated[bool, AfterValidator(require_disabled)]
 HttpsUrl = Annotated[AnyHttpUrl, AfterValidator(public_https_url)]
-ConfigPath = Annotated[Path, Field(strict=False)]
-NonEmptyString = Annotated[str, Field(min_length=1)]
+ConfigPath = Annotated[Path, BeforeValidator(parse_file_path)]
+NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class Section(BaseModel):
@@ -106,7 +122,7 @@ class Recovery(Section):
 
 
 class Config(Section):
-    version: Literal[4]
+    version: Annotated[int, Field(ge=4, le=4)]
     timezone: Literal["America/Montevideo"] = "America/Montevideo"
     schedule: Schedule = Field(default_factory=Schedule)
     calendar: Calendar
@@ -127,7 +143,7 @@ def read_yaml(path: Path) -> object:
     if len(data) > 65_536:
         raise ConfigError("Invalid YAML configuration: file exceeds 64 KiB.")
     try:
-        return yaml.load(data, Loader=UniqueKeyLoader)
+        return yaml.load(data, Loader=ConfigLoader)
     except (yaml.YAMLError, RecursionError, ValueError):
         raise ConfigError("Invalid YAML configuration.") from None
 

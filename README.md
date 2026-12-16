@@ -35,7 +35,7 @@ Copy `config.example.yaml` to `config.yaml` before editing. The v4 YAML uses the
 | `booking`, `session`, `recovery` | Monitor mode with booking, session work, and model recovery disabled |
 | `notifications` | Console channel, change flags, and error threshold |
 
-Relative database and TLS paths resolve against the directory of the YAML file. The check rejects unknown keys, duplicate keys, and values of the wrong type.
+Relative database and TLS paths resolve against the directory of the YAML file. The check rejects unknown or duplicate keys, explicit YAML tags, and values of the wrong type.
 
 Store integration credentials and the application identifier in environment variables when using integrations that require them. The blank `.env.example` lists their names. Keep filled env files, browser profiles, state, and documents outside version control and container build contexts. The configuration check requires no credentials and never opens the calendar or the inbox.
 

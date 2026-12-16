@@ -55,6 +55,10 @@ def test_paths_are_relative_to_config(monkeypatch, tmp_path):
         ("schedule", "poll_seconds", 0, "schedule.poll_seconds"),
         ("schedule", "poll_seconds", "60", "schedule.poll_seconds"),
         ("http", "max_bytes", True, "http.max_bytes"),
+        ("http", "tls_intermediates", "", "http.tls_intermediates"),
+        ("state", "database", ".", "state.database"),
+        ("state", "database", "\0", "state.database"),
+        ("calendar", "office_id", "   ", "calendar.office_id"),
         ("calendar", "url", "http://example.invalid", "calendar.url"),
         ("calendar", "url", "https://user:sample-secret@example.invalid", "calendar.url"),
         ("calendar", "url", "https://:sample-secret@example.invalid", "calendar.url"),
@@ -84,6 +88,9 @@ def test_invalid_config_reports_field_without_value(tmp_path, capsys, section, k
     [
         b"version: [sample-secret",
         b"version: 4\nversion: 4\n",
+        b"version: !!int ''",
+        b"version: !!bool sample-secret",
+        b"version: !!timestamp sample-secret",
         b"!!python/object/apply:os.system ['sample-secret']",
         b"\x00",
         b"x" * 65_537,
@@ -103,3 +110,10 @@ def test_missing_config_reports_read_error(tmp_path, capsys):
     missing = tmp_path / "sample-secret.yaml"
     assert main(["check-config", str(missing)]) == 2
     assert capsys.readouterr().err == "Cannot read configuration file.\n"
+
+def test_version_must_be_an_integer(tmp_path, capsys):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(EXAMPLE.read_text().replace("version: 4", "version: 4.0"))
+
+    assert main(["check-config", str(config_file)]) == 2
+    assert "version" in capsys.readouterr().err
