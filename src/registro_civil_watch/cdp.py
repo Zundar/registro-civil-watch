@@ -1,7 +1,7 @@
 """Constrain Playwright CDP discovery and WebSocket upgrades to one loopback listener."""
 
 from contextlib import contextmanager
-from http.client import HTTPException, HTTPResponse
+from http.client import HTTPResponse
 from io import BufferedReader, RawIOBase
 from ipaddress import ip_address
 import json
@@ -69,7 +69,7 @@ def discover(endpoint: str) -> SplitResult:
             raise ValueError
         if not re.fullmatch(r"/devtools/browser/[0-9a-f-]{36}", target.path):
             raise ValueError
-    except (HTTPException, OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         raise ConfigError("Chrome did not provide a WebSocket on the configured loopback listener.") from None
     host = f"[{listener}]" if listener.version == 6 else str(listener)
     return target._replace(netloc=f"{host}:{address.port}")

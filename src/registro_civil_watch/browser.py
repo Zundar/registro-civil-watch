@@ -1,6 +1,7 @@
 """Optional browser access and durable manual control for one dedicated profile."""
 
 from contextlib import ExitStack, closing, contextmanager, suppress
+from http.client import HTTPException
 import os
 from pathlib import Path
 import sqlite3
@@ -26,6 +27,10 @@ def private_profile(path: Path) -> None:
 
 class ProfileBusy(ConfigError):
     """Another browser command holds the dedicated profile."""
+
+
+class BrowserUnavailable(ConfigError):
+    """The dedicated Chrome instance could not be reached."""
 
 
 @contextmanager
@@ -84,7 +89,9 @@ def open_browser(settings: Session):
                     yield context
                 finally:
                     context.close()
-    except Error:
+    except (Error, OSError, HTTPException):
+        if settings.connection == "external_cdp":
+            raise BrowserUnavailable("The dedicated browser is unavailable or its check failed.") from None
         raise ConfigError("The dedicated browser is unavailable or its check failed.") from None
 
 

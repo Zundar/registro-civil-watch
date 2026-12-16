@@ -10,10 +10,12 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
-from .browser import ProfileBusy, get_control, managed_page, open_browser, profile_control, set_control
+from .browser import BrowserUnavailable, ProfileBusy, get_control, managed_page, open_browser, profile_control, set_control
 from .config import Config, ConfigError
 
 LOGIN_HOSTS = {"mi.iduruguay.gub.uy", "auth.iduruguay.gub.uy"}
+MEC_INBOX = "https://bpmgob.mec.gub.uy/etapas/inbox"
+PROCEDURE = "inscripcion de partidas extranjeras - tramite exclusivo para titulares de documentos"
 
 
 class SessionStatus(StrEnum):
@@ -40,10 +42,10 @@ def application_id() -> str | None:
     return value
 
 
-def classify_inbox(location: str, status: int | None, inbox: str) -> SessionStatus:
+def classify_inbox(location: str, status: int | None) -> SessionStatus:
     if status not in {200, 401}:
         return SessionStatus.UNAVAILABLE
-    expected = urlsplit(inbox)
+    expected = urlsplit(MEC_INBOX)
     actual = urlsplit(location)
     if actual.scheme != "https" or "@" in actual.netloc:
         return SessionStatus.UNAVAILABLE
@@ -53,7 +55,7 @@ def classify_inbox(location: str, status: int | None, inbox: str) -> SessionStat
         return SessionStatus.UNAVAILABLE
     if actual.path.rstrip("/") == "/autenticacion/login_saml" or status == 401:
         return SessionStatus.LOGIN_REQUIRED
-    if actual.path.rstrip("/") == expected.path.rstrip("/"):
+    if actual == expected:
         return SessionStatus.INBOX_UNVERIFIED
     return SessionStatus.UNAVAILABLE
 
@@ -61,15 +63,6 @@ def classify_inbox(location: str, status: int | None, inbox: str) -> SessionStat
 def normalize_label(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.casefold())
     return " ".join("".join(char for char in decomposed if not unicodedata.combining(char)).split())
-
-
-def matches_procedure(title: str) -> bool:
-    terms = set(normalize_label(title).split())
-    return (
-        {"inscripcion", "titulares"} <= terms
-        and bool({"extranjera", "extranjeras", "extranjeros"} & terms)
-        and not ({"representante", "representantes"} & terms)
-    )
 
 
 def stage_link(href: str, inbox: str, expected_url: str) -> bool:
@@ -101,7 +94,7 @@ def match_agenda(html: str, stage_id: str | None, inbox: str) -> SessionReading:
     rows = list(existing_stage_rows(html, inbox, expected_url))
     if len(rows) == 1:
         title, stage = rows[0]
-        if matches_procedure(title) and normalize_label(stage) == "agenda":
+        if normalize_label(title) == PROCEDURE and normalize_label(stage) == "agenda":
             return SessionReading(SessionStatus.AGENDA_READY, agenda_url=expected_url)
     return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
 
@@ -109,12 +102,13 @@ def match_agenda(html: str, stage_id: str | None, inbox: str) -> SessionReading:
 def read_inbox(page, config: Config, stage_id: str | None) -> SessionReading:
     from playwright.sync_api import Error
 
-    inbox = str(config.calendar.booking_url)
+    if str(config.calendar.booking_url) != MEC_INBOX:
+        raise ConfigError("Configure the exact MEC inbox URL for session checks.")
     try:
-        response = page.goto(inbox, wait_until="domcontentloaded", timeout=15_000)
-        status = classify_inbox(page.url, response.status if response else None, inbox)
+        response = page.goto(MEC_INBOX, wait_until="domcontentloaded", timeout=15_000)
+        status = classify_inbox(page.url, response.status if response else None)
         if status == SessionStatus.INBOX_UNVERIFIED:
-            return match_agenda(page.content(), stage_id, inbox)
+            return match_agenda(page.content(), stage_id, MEC_INBOX)
         return SessionReading(status)
     except Error:
         return SessionReading(SessionStatus.UNAVAILABLE)
@@ -134,11 +128,21 @@ def read_and_record_session(config: Config, db: sqlite3.Connection) -> SessionRe
     if reading.status == SessionStatus.LOGIN_REQUIRED:
         set_control(db, "mec_login", "required")
     elif reading.status == SessionStatus.AGENDA_READY:
-        set_control(db, "mec_login", "verified")
+        recovery_pending = previous in {"returned", "calendar_pending"}
+        set_control(db, "mec_login", "calendar_pending" if recovery_pending else "verified")
         return SessionReading(
-            reading.status, agenda_url=reading.agenda_url, recovered=previous == "returned",
+            reading.status, agenda_url=reading.agenda_url, recovered=recovery_pending,
         )
     return reading
+
+
+def complete_recovery(config: Config) -> None:
+    try:
+        with profile_control(config.session, timeout=0) as db:
+            if get_control(db, "manual") != "active" and get_control(db, "mec_login") == "calendar_pending":
+                set_control(db, "mec_login", "verified")
+    except ProfileBusy:
+        pass
 
 
 def inspect_session(config: Config) -> SessionReading:
@@ -147,3 +151,5 @@ def inspect_session(config: Config) -> SessionReading:
             return read_and_record_session(config, db)
     except ProfileBusy:
         return SessionReading(SessionStatus.PAUSED)
+    except BrowserUnavailable:
+        return SessionReading(SessionStatus.UNAVAILABLE)

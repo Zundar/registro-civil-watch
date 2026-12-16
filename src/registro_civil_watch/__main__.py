@@ -10,26 +10,34 @@ from .browser import browser_command
 from .calendar import UNKNOWN
 from .config import Config, ConfigError, load_config
 from .monitor import CalendarClient, QueueGate, SnapshotStore, monitor, queue_key
-from .session import SessionStatus, inspect_session
+from .session import SessionStatus, complete_recovery, inspect_session
+
+
+def calendar_reader(config: Config):
+    zone = ZoneInfo(config.timezone)
+    client = CalendarClient(config)
+    gate = QueueGate(config.state.coordination_directory, queue_key(config), config.schedule.poll_seconds)
+    return lambda: gate.check(client.check, datetime.now(zone))
+
+
+def report_calendar(reading, slots) -> None:
+    suffix = f" ({reading.reason})" if reading.reason else ""
+    print(reading.status + suffix, flush=True)
+    for slot in slots:
+        print(f"  {slot.isoformat(timespec='minutes')}", flush=True)
 
 
 def run_calendar(config: Config, once: bool) -> int:
-    zone = ZoneInfo(config.timezone)
-    client = CalendarClient(config)
+    read = calendar_reader(config)
     office = f"{config.calendar.url} | {config.calendar.office_id} | {config.calendar.expected_title}"
-    gate = QueueGate(config.state.coordination_directory, queue_key(config), config.schedule.poll_seconds)
     last_status = None
     with SnapshotStore(config.state.database, office) as store:
         def check():
             nonlocal last_status
-            reading = gate.check(client.check, datetime.now(zone))
+            reading = read()
             changes = store.record(reading)
             if once or reading.status != last_status or changes.added or changes.removed:
-                suffix = f" ({reading.reason})" if reading.reason else ""
-                print(reading.status + suffix, flush=True)
-                slots = reading.slots if once else changes.added
-                for slot in slots:
-                    print(f"  {slot.isoformat(timespec='minutes')}", flush=True)
+                report_calendar(reading, reading.slots if once else changes.added)
             last_status = reading.status
             return reading
 
@@ -39,6 +47,13 @@ def run_calendar(config: Config, once: bool) -> int:
     return 0
 
 
+def recheck_calendar(config: Config) -> None:
+    reading = calendar_reader(config)()
+    report_calendar(reading, reading.slots)
+    if reading.status != UNKNOWN:
+        complete_recovery(config)
+
+
 def run_session(config: Config, once: bool) -> int:
     previous = None
     while True:
@@ -46,7 +61,7 @@ def run_session(config: Config, once: bool) -> int:
         if once or (result.announce and result.status != previous):
             print(result.status, flush=True)
         if result.recovered:
-            run_calendar(config, once=True)
+            recheck_calendar(config)
         if once:
             return int(result.status != SessionStatus.AGENDA_READY)
         previous = result.status

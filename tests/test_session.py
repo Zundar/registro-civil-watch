@@ -7,7 +7,7 @@ from registro_civil_watch.session import (
 )
 
 INBOX = "https://bpmgob.mec.gub.uy/etapas/inbox"
-TITLE = "Inscripción de partidas extranjeras exclusiva para titulares"
+TITLE = "Inscripción de partidas extranjeras - Trámite exclusivo para titulares de documentos"
 
 
 def row(stage_id="250001", stage="Agenda", title=TITLE, host=""):
@@ -28,13 +28,13 @@ def inbox(*rows):
     "https://auth.iduruguay.gub.uy/login",
 ])
 def test_login_route_is_recognized_even_with_http_200(location):
-    assert classify_inbox(location, 200, INBOX) == SessionStatus.LOGIN_REQUIRED
+    assert classify_inbox(location, 200) == SessionStatus.LOGIN_REQUIRED
 
 
 def test_network_errors_and_unexpected_pages_are_not_login_required():
-    assert classify_inbox(INBOX, None, INBOX) == SessionStatus.UNAVAILABLE
-    assert classify_inbox(INBOX, 503, INBOX) == SessionStatus.UNAVAILABLE
-    assert classify_inbox("https://example.invalid/autenticacion/login_saml", 200, INBOX) == SessionStatus.UNAVAILABLE
+    assert classify_inbox(INBOX, None) == SessionStatus.UNAVAILABLE
+    assert classify_inbox(INBOX, 503) == SessionStatus.UNAVAILABLE
+    assert classify_inbox("https://example.invalid/autenticacion/login_saml", 200) == SessionStatus.UNAVAILABLE
 
 
 def test_agenda_binding_deduplicates_two_links_in_one_row_without_clicking():
@@ -47,6 +47,7 @@ def test_agenda_binding_deduplicates_two_links_in_one_row_without_clicking():
     (row("250002"),),
     (row(stage="Pago"),),
     (row(title="Inscripción de partidas extranjeras titulares y representantes"),),
+    (row(title="Inscripción de títulos extranjeros para titulares"),),
     (row(host="https://example.invalid"),),
     (row(), row()),
 ])
@@ -82,13 +83,16 @@ def test_login_notice_is_persisted_and_only_resume_rechecks_the_inbox(monkeypatc
     calls = []
     readings = iter([
         SessionReading(SessionStatus.LOGIN_REQUIRED),
-        SessionReading(SessionStatus.UNAVAILABLE),
+        SessionReading(SessionStatus.AGENDA_READY),
+        SessionReading(SessionStatus.AGENDA_READY),
         SessionReading(SessionStatus.AGENDA_READY),
     ])
 
     @contextmanager
     def open_fixture(_settings):
         calls.append("inbox")
+        if len(calls) == 2:
+            raise session.BrowserUnavailable("restarting")
         yield object()
 
     monkeypatch.setattr(session, "open_browser", open_fixture)
@@ -113,11 +117,15 @@ def test_login_notice_is_persisted_and_only_resume_rechecks_the_inbox(monkeypatc
     assert session.inspect_session(config).status == SessionStatus.UNAVAILABLE
     recovered = session.inspect_session(config)
     assert recovered.status == SessionStatus.AGENDA_READY and recovered.recovered
-    assert calls == ["inbox", "inbox", "inbox"]
+    assert session.inspect_session(load_config(path)).recovered
+    session.complete_recovery(config)
+    assert not session.inspect_session(config).recovered
+    assert calls == ["inbox"] * 5
 
 
 def test_periodic_session_checks_wait_and_recheck_calendar_after_recovery(monkeypatch, tmp_path, capsys):
-    from registro_civil_watch.__main__ import main
+    from registro_civil_watch import __main__ as cli
+    from registro_civil_watch.calendar import CLOSED, UNKNOWN, Reading
     from registro_civil_watch.session import SessionReading
 
     source = Path(__file__).resolve().parents[1] / "config.example.yaml"
@@ -127,21 +135,28 @@ def test_periodic_session_checks_wait_and_recheck_calendar_after_recovery(monkey
         SessionReading(SessionStatus.LOGIN_REQUIRED),
         SessionReading(SessionStatus.LOGIN_REQUIRED, announce=False),
         SessionReading(SessionStatus.AGENDA_READY, recovered=True),
+        SessionReading(SessionStatus.AGENDA_READY, recovered=True),
     ])
     calls = []
+    calendar_results = iter([Reading(UNKNOWN, reason="queue cooldown"), Reading(CLOSED)])
 
     def sleep(seconds):
         calls.append(seconds)
-        if len(calls) == 4:
+        if seconds == 600 and calls.count(600) == 4:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr("registro_civil_watch.__main__.inspect_session", lambda _config: next(outcomes))
-    monkeypatch.setattr("registro_civil_watch.__main__.run_calendar", lambda _config, once: calls.append(once))
-    monkeypatch.setattr("registro_civil_watch.__main__.sleep", sleep)
+    def read_calendar(*_args):
+        calls.append("calendar")
+        return next(calendar_results)
 
-    assert main(["session-watch", str(path)]) == 130
-    assert calls == [600, 600, True, 600]
-    assert capsys.readouterr().out.splitlines() == ["LOGIN_REQUIRED", "AGENDA_READY"]
+    monkeypatch.setattr(cli, "inspect_session", lambda _config: next(outcomes))
+    monkeypatch.setattr(cli.QueueGate, "check", read_calendar)
+    monkeypatch.setattr(cli, "complete_recovery", lambda _config: calls.append("complete"))
+    monkeypatch.setattr(cli, "sleep", sleep)
+
+    assert cli.main(["session-watch", str(path)]) == 130
+    assert calls == [600, 600, "calendar", 600, "calendar", "complete", 600]
+    assert capsys.readouterr().out.splitlines() == ["LOGIN_REQUIRED", "AGENDA_READY", "UNKNOWN (queue cooldown)", "CLOSED"]
 
 
 @pytest.mark.parametrize(("url", "status", "expected"), [
@@ -182,6 +197,39 @@ def test_browser_navigation_failure_is_unavailable_without_an_auth_notice(monkey
 
     assert read_inbox(page, config, "250001").status == SessionStatus.UNAVAILABLE
     page.content.assert_not_called()
+
+
+def test_session_refuses_a_different_configured_inbox():
+    from unittest.mock import Mock
+    from registro_civil_watch.config import ConfigError, load_config
+    from registro_civil_watch.session import read_inbox
+
+    config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
+    config.calendar.booking_url = "https://other.invalid/etapas/inbox"
+    page = Mock()
+    with pytest.raises(ConfigError, match="MEC inbox"):
+        read_inbox(page, config, "250001")
+    page.goto.assert_not_called()
+
+
+def test_recovery_read_does_not_advance_public_snapshot(monkeypatch, tmp_path, capsys):
+    from registro_civil_watch import __main__ as cli
+    from registro_civil_watch.calendar import OPEN, Reading
+    from registro_civil_watch.config import load_config
+
+    source = Path(__file__).resolve().parents[1] / "config.example.yaml"
+    path = tmp_path / "config.yaml"
+    path.write_text(source.read_text())
+    config = load_config(path)
+    slot = cli.datetime.fromisoformat("2026-12-21T10:00:00-03:00")
+    monkeypatch.setattr(cli.QueueGate, "check", lambda *_args: Reading(OPEN, slots=(slot,)))
+    monkeypatch.setattr(cli, "monitor", lambda check, *_args: check())
+    monkeypatch.setattr(cli, "complete_recovery", lambda _config: None)
+
+    cli.recheck_calendar(config)
+    assert slot.isoformat(timespec="minutes") in capsys.readouterr().out
+    assert cli.run_calendar(config, once=False) == 0
+    assert slot.isoformat(timespec="minutes") in capsys.readouterr().out
 
 
 def test_relative_application_link_is_resolved_from_inbox():
