@@ -121,24 +121,40 @@ def read_inbox(page, config: Config, stage_id: str | None) -> SessionReading:
         return SessionReading(SessionStatus.UNAVAILABLE)
 
 
-def read_browser_inbox(config: Config, db: sqlite3.Connection) -> SessionReading:
+def open_agenda(page, config: Config, stage_id: str | None) -> SessionReading:
+    """Verify the configured application in the inbox, then open its stage page."""
+    reading = read_inbox(page, config, stage_id)
+    if reading.status != SessionStatus.AGENDA_READY or reading.agenda_url is None:
+        return reading
+    from playwright.sync_api import Error
+
+    try:
+        page.goto(reading.agenda_url, wait_until="domcontentloaded", timeout=15_000)
+    except Error:
+        return SessionReading(SessionStatus.UNAVAILABLE)
+    return reading
+
+
+def read_browser_inbox(config: Config, db: sqlite3.Connection, *, open_page: bool = False) -> SessionReading:
     stage_id = application_id()
     try:
         with open_browser(config.session) as context:
             page, _created = managed_page(context, db)
+            if open_page:
+                return open_agenda(page, config, stage_id)
             return read_inbox(page, config, stage_id)
     except BrowserUnavailable:
         return SessionReading(SessionStatus.UNAVAILABLE)
 
 
-def read_and_record_session(config: Config, db: sqlite3.Connection) -> SessionReading:
+def read_and_record_session(config: Config, db: sqlite3.Connection, *, open_page: bool = False) -> SessionReading:
     if get_control(db, "manual") == "active":
         return SessionReading(SessionStatus.PAUSED)
     previous = get_control(db, "mec_login")
     if previous == "required":
         return SessionReading(SessionStatus.LOGIN_REQUIRED, announce=False)
 
-    reading = read_browser_inbox(config, db)
+    reading = read_browser_inbox(config, db, open_page=open_page)
     if reading.status == SessionStatus.LOGIN_REQUIRED:
         set_control(db, "mec_login", "required")
         announce = get_control(db, "mec_login_notified") != "yes"
@@ -175,5 +191,13 @@ def inspect_session(config: Config) -> SessionReading:
     try:
         with profile_control(config.session, timeout=0) as db:
             return read_and_record_session(config, db)
+    except ProfileBusy:
+        return SessionReading(SessionStatus.PAUSED)
+
+
+def open_session(config: Config) -> SessionReading:
+    try:
+        with profile_control(config.session, timeout=0) as db:
+            return read_and_record_session(config, db, open_page=True)
     except ProfileBusy:
         return SessionReading(SessionStatus.PAUSED)

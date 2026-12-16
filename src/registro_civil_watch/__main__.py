@@ -10,7 +10,7 @@ from .browser import browser_command
 from .calendar import UNKNOWN
 from .config import Config, ConfigError, load_config
 from .monitor import CalendarClient, QueueGate, SnapshotStore, monitor, queue_key
-from .session import SessionStatus, complete_recovery, inspect_session
+from .session import SessionStatus, complete_recovery, inspect_session, open_session
 
 
 def calendar_reader(config: Config):
@@ -54,12 +54,15 @@ def recheck_calendar(config: Config, recovered_at: float) -> None:
         complete_recovery(config, recovered_at)
 
 
-def run_session(config: Config, once: bool) -> int:
+def run_session(config: Config, once: bool, *, open_agenda: bool = False) -> int:
     if config.session.connection != "external_cdp":
         raise ConfigError("Use dedicated external Chrome for MEC session checks and manual handoff.")
     previous = None
     while True:
-        result = inspect_session(config)
+        result = open_session(config) if open_agenda else inspect_session(config)
+        if open_agenda:
+            print(result.status, flush=True)
+            return int(result.status != SessionStatus.AGENDA_READY)
         if once or (result.announce and (result.status != previous or result.status == SessionStatus.LOGIN_REQUIRED)):
             print(result.status, flush=True)
         if result.recovered_at is not None:
@@ -81,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
         ("browser-handoff", "reserve the dedicated browser tab for manual use"),
         ("browser-resume", "release manual control of the dedicated browser"),
         ("session-check", "read the existing MEC stage once"),
+        ("session-open", "verify and open the existing MEC Agenda stage once"),
         ("session-watch", "check the MEC inbox periodically while idle"),
     ):
         commands.add_parser(command, help=help_text).add_argument("config", type=Path, metavar="YAML")
@@ -91,7 +95,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command.startswith("browser-"):
             return browser_command(args.command, config.session)
         if args.command.startswith("session-"):
-            return run_session(config, once=args.command == "session-check")
+            return run_session(config, once=args.command == "session-check",
+                               open_agenda=args.command == "session-open")
         if args.command != "check-config":
             return run_calendar(config, once=args.command == "check-once")
     except ConfigError as error:
