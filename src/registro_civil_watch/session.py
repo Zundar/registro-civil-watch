@@ -101,10 +101,11 @@ def match_agenda(html: str, stage_id: str | None, inbox: str) -> SessionReading:
 
 
 def read_inbox(page, config: Config, stage_id: str | None) -> SessionReading:
-    from playwright.sync_api import Error
-
     if str(config.calendar.booking_url) != MEC_INBOX:
         raise ConfigError("Configure the exact MEC inbox URL for session checks.")
+
+    from playwright.sync_api import Error
+
     try:
         response = page.goto(MEC_INBOX, wait_until="domcontentloaded", timeout=15_000)
         status = classify_inbox(page.url, response.status if response else None)
