@@ -25,3 +25,6 @@ dev = ["coverage>=7,<8", "pytest>=8,<10"]
 
 [tool.coverage.run]
 source = ["registro_civil_watch"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

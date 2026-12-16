@@ -12,7 +12,7 @@ from pathlib import Path
 import sqlite3
 import ssl
 from time import time
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qs, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 
@@ -110,7 +110,8 @@ class Changes:
 
 def queue_key(config: Config) -> str:
     url = urlsplit(str(config.calendar.url))
-    identity = (url.netloc, url.path, sorted(parse_qsl(url.query)), config.calendar.office_id)
+    params = parse_qs(url.query)
+    identity = (url.netloc, url.path, params.get("e"), params.get("a"), config.calendar.office_id)
     return sha256(repr(identity).encode("utf-8")).hexdigest()
 
 
@@ -126,7 +127,7 @@ class QueueGate:
                 db.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as error:
                 if error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
-                    raise ConfigError("A request for this queue is already in progress.") from None
+                    return Reading(UNKNOWN, reason="queue request already in progress")
                 raise
             db.execute("CREATE TABLE IF NOT EXISTS next_poll (deadline REAL NOT NULL)")
             pending = db.execute("SELECT deadline FROM next_poll").fetchone()

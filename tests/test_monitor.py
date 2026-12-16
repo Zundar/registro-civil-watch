@@ -12,7 +12,7 @@ import pytest
 from registro_civil_watch.__main__ import main
 from registro_civil_watch.calendar import CLOSED, OPEN, UNKNOWN, Reading, parse_calendar
 from registro_civil_watch.config import ConfigError, load_config
-from registro_civil_watch.monitor import CalendarClient, SnapshotStore, monitor, retry_seconds, tls_context
+from registro_civil_watch.monitor import CalendarClient, SnapshotStore, monitor, queue_key, retry_seconds, tls_context
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config.example.yaml"
 NOW = datetime(2026, 12, 31, 9, tzinfo=ZoneInfo("America/Montevideo"))
@@ -231,13 +231,13 @@ def test_same_queue_cannot_send_concurrent_requests_with_different_state_files(m
     def check(_client, _now):
         assert not calls
         calls.append("request")
-        assert main(["check-once", str(second)]) == 2
+        assert main(["check-once", str(second)]) == 1
         return Reading(CLOSED)
 
     monkeypatch.setattr(CalendarClient, "check", check)
     assert main(["check-once", str(first)]) == 0
     assert calls == ["request"]
-    assert "request for this queue is already in progress" in capsys.readouterr().err
+    assert "queue request already in progress" in capsys.readouterr().out
     assert main(["check-once", str(second)]) == 1
     assert calls == ["request"]
 
@@ -320,3 +320,10 @@ def test_retry_after_survives_cli_restart(monkeypatch, tmp_path, capsys):
     assert main(["check-once", str(config_file)]) == 1
     assert calls == ["request"]
     assert "queue cooldown" in capsys.readouterr().out
+
+
+def test_queue_identity_uses_sae_parameters_regardless_of_query_order(tmp_path):
+    first = load_config(EXAMPLE)
+    changed = tmp_path / "config.yaml"
+    changed.write_text(EXAMPLE.read_text().replace("?e=9&a=82", "?unused=1&a=82&e=9"))
+    assert queue_key(first) == queue_key(load_config(changed))
