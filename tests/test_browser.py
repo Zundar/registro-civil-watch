@@ -21,6 +21,8 @@ def external_config(tmp_path, endpoint="http://127.0.0.1:9222"):
 
 @pytest.mark.parametrize("endpoint", [
     "http://example.invalid:9222",
+    "https://127.0.0.1:9222",
+    "http://127.0.0.1:0",
     "http://127.0.0.1:9222/json/version",
     "http://user:secret@127.0.0.1:9222",
     "http://127.0.0.1",
@@ -154,3 +156,17 @@ def test_handoff_reuses_only_the_tab_it_created(tmp_path):
     owned.set_content.assert_called_once()
     foreign.set_content.assert_not_called()
     foreign.close.assert_not_called()
+
+
+def test_javascript_probe_closes_only_its_own_page():
+    from unittest.mock import Mock
+
+    from registro_civil_watch import browser
+
+    context = Mock()
+    page = context.new_page.return_value
+    browser.probe_javascript(context)
+
+    page.get_by_role.assert_called_once_with("button", name="Check")
+    page.get_by_text.assert_called_once_with("JavaScript ready", exact=True)
+    page.close.assert_called_once()
