@@ -6,18 +6,19 @@ import sys
 from time import sleep
 from zoneinfo import ZoneInfo
 
+from . import telegram
 from .browser import browser_command
 from .calendar import UNKNOWN
 from .config import Config, ConfigError, load_config
 from .monitor import CalendarClient, QueueGate, SnapshotStore, monitor, queue_key
-from .session import SessionStatus, complete_recovery, inspect_session, open_session
+from .session import SessionStatus, inspect_session
 
 
 def calendar_reader(config: Config):
     zone = ZoneInfo(config.timezone)
     client = CalendarClient(config)
-    gate = QueueGate(config.state.coordination_directory, queue_key(config), config.schedule.poll_seconds, config.calendar)
-    return lambda accept_since=None: gate.check(client.check, datetime.now(zone), accept_since=accept_since)
+    gate = QueueGate(config.state.coordination_directory, queue_key(config), config.schedule.poll_seconds)
+    return lambda: gate.check(client.check, datetime.now(zone))
 
 
 def report_calendar(reading, slots) -> None:
@@ -31,13 +32,22 @@ def run_calendar(config: Config, once: bool) -> int:
     read = calendar_reader(config)
     office = f"{config.calendar.url} | {config.calendar.office_id} | {config.calendar.expected_title}"
     last_status = None
-    with SnapshotStore(config.state.database, office) as store:
+    alerts = config.notifications if "telegram" in config.notifications.channels else None
+    with SnapshotStore(config.state.database, office, config.state.history_days) as store:
         def check():
             nonlocal last_status
             reading = read()
-            changes = store.record(reading)
-            if once or reading.status != last_status or changes.added or changes.removed:
+            changes = store.record(reading, alerts)
+            if once or ("console" in config.notifications.channels and (
+                reading.status != last_status or changes.added or changes.removed
+            )):
                 report_calendar(reading, reading.slots if once else changes.added)
+            if alerts and not once and reading.status != UNKNOWN:
+                while rows := store.pending_slots():
+                    times = "\n".join(datetime.fromisoformat(slot).strftime("%d.%m.%Y %H:%M") for _, slot in rows)
+                    if not telegram.send(f"Registro Civil — новые окна (Монтевидео)\n{times}\n{config.calendar.booking_url}"):
+                        break
+                    store.mark_sent(rows)
             last_status = reading.status
             return reading
 
@@ -47,30 +57,27 @@ def run_calendar(config: Config, once: bool) -> int:
     return 0
 
 
-def recheck_calendar(config: Config, recovered_at: float) -> None:
-    reading = calendar_reader(config)(recovered_at)
-    report_calendar(reading, reading.slots)
-    if reading.status != UNKNOWN:
-        complete_recovery(config, recovered_at)
-
-
 def run_session(config: Config, once: bool, *, open_agenda: bool = False) -> int:
     if config.session.connection != "external_cdp":
         raise ConfigError("Use dedicated external Chrome for MEC session checks and manual handoff.")
     previous = None
+    login_notified = False
     while True:
-        result = open_session(config) if open_agenda else inspect_session(config)
-        if open_agenda:
-            print(result.status, flush=True)
-            return int(result.status != SessionStatus.AGENDA_READY)
-        if once or (result.announce and (result.status != previous or result.status == SessionStatus.LOGIN_REQUIRED)):
-            print(result.status, flush=True)
-        if result.recovered_at is not None:
-            recheck_calendar(config, result.recovered_at)
-        if once:
-            return int(result.status != SessionStatus.AGENDA_READY)
-        previous = result.status
-        sleep(config.schedule.session_check_seconds)
+        status = inspect_session(config, open_page=open_agenda).status
+        if once or open_agenda:
+            print(status, flush=True)
+            return int(status != SessionStatus.AGENDA_READY)
+        if status != previous and "console" in config.notifications.channels:
+            print(status, flush=True)
+        if "telegram" in config.notifications.channels:
+            if status == SessionStatus.LOGIN_REQUIRED and not login_notified:
+                login_notified = telegram.send("Registro Civil — требуется вход в MEC.")
+            elif status == SessionStatus.AGENDA_READY and login_notified:
+                login_notified = False
+                if config.notifications.notify_on_recovery:
+                    telegram.send("Registro Civil — доступ к Agenda восстановлен.")
+        previous = status
+        sleep(3600 if status == SessionStatus.LOGIN_REQUIRED else config.schedule.session_check_seconds)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -92,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config(args.config)
+        if args.command in {"run", "session-watch", "check-config"} and "telegram" in config.notifications.channels:
+            telegram.validate_settings()
         if args.command.startswith("browser-"):
             return browser_command(args.command, config.session)
         if args.command.startswith("session-"):

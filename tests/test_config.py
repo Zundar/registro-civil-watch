@@ -68,7 +68,7 @@ def test_paths_are_relative_to_config(monkeypatch, tmp_path):
         ("booking", "auto_payment", True, "booking.auto_payment"),
         ("booking", "auto_payment", 0, "booking.auto_payment"),
         ("booking", "application_id", "sample-secret", "unknown field"),
-        ("notifications", "channels", ["telegram"], "notifications.channels"),
+        ("notifications", "channels", ["unsupported"], "notifications.channels"),
     ],
 )
 def test_invalid_config_reports_field_without_value(tmp_path, capsys, section, key, value, message):

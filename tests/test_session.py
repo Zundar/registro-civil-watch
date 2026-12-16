@@ -73,7 +73,7 @@ def test_application_id_comes_from_env_and_is_not_echoed(monkeypatch, capsys):
     assert "mock invalid" not in str(error.value)
 
 
-def test_login_notice_is_persisted_and_only_resume_rechecks_the_inbox(monkeypatch, tmp_path):
+def test_each_check_reads_inbox_unless_manual_or_busy(monkeypatch, tmp_path):
     from contextlib import contextmanager
 
     from registro_civil_watch import session
@@ -90,9 +90,6 @@ def test_login_notice_is_persisted_and_only_resume_rechecks_the_inbox(monkeypatc
         SessionReading(SessionStatus.LOGIN_REQUIRED),
         SessionReading(SessionStatus.LOGIN_REQUIRED),
         SessionReading(SessionStatus.AGENDA_READY),
-        SessionReading(SessionStatus.UNAVAILABLE),
-        SessionReading(SessionStatus.AGENDA_READY),
-        SessionReading(SessionStatus.LOGIN_REQUIRED),
     ])
 
     @contextmanager
@@ -105,79 +102,51 @@ def test_login_notice_is_persisted_and_only_resume_rechecks_the_inbox(monkeypatc
     monkeypatch.setattr(session, "open_browser", open_fixture)
     monkeypatch.setattr(session, "managed_page", lambda *_args: (object(), False))
     monkeypatch.setattr(session, "read_inbox", lambda *_args: next(readings))
-    monkeypatch.setattr("registro_civil_watch.browser.time", lambda: 100.0)
     monkeypatch.delenv("MEC_APPLICATION_ID", raising=False)
-
-    expired = session.inspect_session(config)
-    assert expired.status == SessionStatus.LOGIN_REQUIRED and expired.announce
-    suppressed = session.inspect_session(load_config(path))
-    assert suppressed.status == SessionStatus.LOGIN_REQUIRED and not suppressed.announce
-    assert calls == ["inbox"]
-
     from registro_civil_watch.browser import profile_control, set_control
+    with profile_control(config.session) as db:
+        set_control(db, "mec_login", "required")  # Old databases must not suppress polling.
+    assert session.inspect_session(config).status == SessionStatus.LOGIN_REQUIRED
+    assert session.inspect_session(load_config(path)).status == SessionStatus.UNAVAILABLE
+    assert session.inspect_session(config).status == SessionStatus.LOGIN_REQUIRED
     with profile_control(config.session) as db:
         assert session.inspect_session(config).status == SessionStatus.PAUSED
         set_control(db, "manual", "active")
     assert session.inspect_session(config).status == SessionStatus.PAUSED
-    assert calls == ["inbox"]
-
+    assert calls == ["inbox"] * 3
     assert main(["browser-resume", str(path)]) == 0
-    assert session.inspect_session(config).status == SessionStatus.UNAVAILABLE
-    retry = session.inspect_session(config)
-    assert retry.status == SessionStatus.LOGIN_REQUIRED and not retry.announce
-    with profile_control(config.session) as db:
-        set_control(db, "manual", "active")
-    assert main(["browser-resume", str(path)]) == 0
-    recovered = session.inspect_session(config)
-    assert recovered.status == SessionStatus.AGENDA_READY and recovered.recovered_at == 100.0
-    offline = session.inspect_session(load_config(path))
-    assert offline.status == SessionStatus.UNAVAILABLE and offline.recovered_at == 100.0
-    session.complete_recovery(config, recovered.recovered_at)
-    assert session.inspect_session(config).recovered_at is None
-    expired_again = session.inspect_session(config)
-    assert expired_again.status == SessionStatus.LOGIN_REQUIRED and expired_again.announce
-    assert calls == ["inbox"] * 7
+    assert session.inspect_session(config).status == SessionStatus.AGENDA_READY
 
 
-def test_periodic_session_checks_wait_and_recheck_calendar_after_recovery(monkeypatch, tmp_path, capsys):
+def test_periodic_session_checks_are_independent(monkeypatch, tmp_path, capsys):
     from registro_civil_watch import __main__ as cli
-    from registro_civil_watch.calendar import CLOSED, UNKNOWN, Reading
     from registro_civil_watch.session import SessionReading
 
     source = Path(__file__).resolve().parents[1] / "config.example.yaml"
     path = tmp_path / "config.yaml"
     path.write_text(source.read_text().replace(
         "session:\n", "session:\n  connection: external_cdp\n  cdp_url: http://127.0.0.1:9222\n",
-    ))
-    outcomes = iter([
-        SessionReading(SessionStatus.LOGIN_REQUIRED),
-        SessionReading(SessionStatus.LOGIN_REQUIRED, announce=False),
-        SessionReading(SessionStatus.LOGIN_REQUIRED),
-        SessionReading(SessionStatus.AGENDA_READY, recovered_at=100),
-        SessionReading(SessionStatus.AGENDA_READY, recovered_at=100),
-    ])
+    ).replace("[console]", "[console, telegram]"))
+    outcomes = iter(["LOGIN_REQUIRED", "LOGIN_REQUIRED", "UNAVAILABLE", "LOGIN_REQUIRED", "AGENDA_READY", "LOGIN_REQUIRED"])
     calls = []
-    calendar_results = iter([Reading(UNKNOWN, reason="queue cooldown"), Reading(CLOSED)])
+    messages = []
 
     def sleep(seconds):
         calls.append(seconds)
-        if seconds == 600 and calls.count(600) == 5:
+        if len(calls) == 6:
             raise KeyboardInterrupt
 
-    def read_calendar(*_args, accept_since=None):
-        assert accept_since == 100
-        calls.append("calendar")
-        return next(calendar_results)
-
-    monkeypatch.setattr(cli, "inspect_session", lambda _config: next(outcomes))
-    monkeypatch.setattr(cli.QueueGate, "check", read_calendar)
-    monkeypatch.setattr(cli, "complete_recovery", lambda _config, _since: calls.append("complete"))
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:fake")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setattr(cli.telegram, "send", lambda text: messages.append(text) or True)
+    monkeypatch.setattr(cli, "inspect_session", lambda *_a, **_kw: SessionReading(SessionStatus(next(outcomes))))
+    monkeypatch.setattr(cli, "calendar_reader", lambda *_: pytest.fail("unexpected calendar check"))
     monkeypatch.setattr(cli, "sleep", sleep)
-
     assert cli.main(["session-watch", str(path)]) == 130
-    assert calls == [600, 600, 600, "calendar", 600, "calendar", "complete", 600]
+    assert calls == [3600, 3600, 600, 3600, 600, 3600]
+    assert len(messages) == 3 and messages[0] == messages[2] != messages[1]
     assert capsys.readouterr().out.splitlines() == [
-        "LOGIN_REQUIRED", "LOGIN_REQUIRED", "AGENDA_READY", "UNKNOWN (queue cooldown)", "CLOSED",
+        "LOGIN_REQUIRED", "UNAVAILABLE", "LOGIN_REQUIRED", "AGENDA_READY", "LOGIN_REQUIRED",
     ]
 
 
@@ -274,26 +243,6 @@ def test_session_open_command_dispatches_one_verified_open(monkeypatch, tmp_path
 
     assert cli.main(["session-open", str(path)]) == 0
     assert calls == [(False, True)]
-
-
-def test_recovery_read_does_not_advance_public_snapshot(monkeypatch, tmp_path, capsys):
-    from registro_civil_watch import __main__ as cli
-    from registro_civil_watch.calendar import OPEN, Reading
-    from registro_civil_watch.config import load_config
-
-    source = Path(__file__).resolve().parents[1] / "config.example.yaml"
-    path = tmp_path / "config.yaml"
-    path.write_text(source.read_text())
-    config = load_config(path)
-    slot = cli.datetime.fromisoformat("2026-12-21T10:00:00-03:00")
-    monkeypatch.setattr(cli.QueueGate, "check", lambda *_args, **_kwargs: Reading(OPEN, slots=(slot,)))
-    monkeypatch.setattr(cli, "monitor", lambda check, *_args: check())
-    monkeypatch.setattr(cli, "complete_recovery", lambda _config, _since: None)
-
-    cli.recheck_calendar(config, 100)
-    assert slot.isoformat(timespec="minutes") in capsys.readouterr().out
-    assert cli.run_calendar(config, once=False) == 0
-    assert slot.isoformat(timespec="minutes") in capsys.readouterr().out
 
 
 def test_session_check_requires_a_browser_with_manual_handoff(capsys):
