@@ -46,12 +46,36 @@ Copy `config.example.yaml` to `config.yaml` before editing. The v4 YAML uses the
 | `calendar` | Public HTTPS calendar, expected title and office, public entry point to the booking inbox |
 | `schedule`, `http` | Positive integer intervals, response limits, and optional TLS chain file |
 | `state` | SQLite snapshot path, queue coordination directory, and history retention in days |
-| `booking`, `session`, `recovery` | Monitor mode with booking, session work, and model recovery disabled |
+| `booking`, `session`, `recovery` | Monitor mode, optional dedicated browser access, and disabled model recovery |
 | `notifications` | Console channel, change flags, and error threshold |
 
 Relative database and TLS paths resolve against the directory of the YAML file. If the server omits intermediate certificates, set `http.tls_intermediates` to a PEM file of intermediates obtained from the issuing CA. The watcher still validates the hostname and requires a chain to a system-trusted root. In Compose, mount the PEM and your configuration read-only. The check rejects unknown or duplicate keys, explicit YAML tags, and values of the wrong type.
 
 Store integration credentials and the application identifier in environment variables when using integrations that require them. The blank `.env.example` lists their names. Keep filled env files, browser profiles, state, and documents outside version control and container build contexts. Public monitoring requires no credentials and reads only the public calendar.
+
+## Optional browser
+
+The public watcher requires only the regular install. To use the browser commands, install the browser extra.
+
+```sh
+uv sync --locked --extra browser
+uv run --locked --extra browser playwright install chromium
+```
+
+Use this session section in the private configuration for local Chromium. Keep the profile directory private and outside tracked files.
+
+```yaml
+session:
+  enabled: true
+  connection: local_chromium
+  profile_path: ./data/chrome
+```
+
+Run `uv run --locked --extra browser registro-civil-watch browser-check config.yaml` to check JavaScript on a neutral page. Local Chromium runs with sandboxing enabled.
+
+For a dedicated external Chrome instance, set `connection: external_cdp` and e.g. `cdp_url: http://127.0.0.1:9222`. Start Chrome with its own user-data directory and bind its debugging port to loopback. The external mode uses the installed Chrome and needs only the browser extra. All watcher commands using that instance should share the same `profile_path` for control state.
+
+Run `registro-civil-watch browser-handoff config.yaml` on the watcher host to reserve the dedicated tab for the owner. Forward the debugging port over an authenticated SSH connection and inspect the **Registro Civil Watch** tab in Chrome DevTools. When finished, close the inspector and run `registro-civil-watch browser-resume config.yaml` on the watcher host. Public calendar checks continue during manual control.
 
 ## Test
 

@@ -16,6 +16,11 @@ dependencies = [
 [project.scripts]
 registro-civil-watch = "registro_civil_watch.__main__:main"
 
+[project.optional-dependencies]
+browser = [
+    "playwright>=1.60,<2",
+]
+
 [build-system]
 requires = ["uv_build==0.10.12"]
 build-backend = "uv_build"

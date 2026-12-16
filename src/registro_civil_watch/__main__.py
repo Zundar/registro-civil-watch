@@ -6,6 +6,7 @@ import sys
 from time import sleep
 from zoneinfo import ZoneInfo
 
+from .browser import browser_command
 from .calendar import UNKNOWN
 from .config import Config, ConfigError, load_config
 from .monitor import CalendarClient, QueueGate, SnapshotStore, monitor, queue_key
@@ -44,12 +45,17 @@ def main(argv: list[str] | None = None) -> int:
         ("check-config", "validate a v4 monitor configuration"),
         ("check-once", "read the public calendar once"),
         ("run", "watch the public calendar continuously"),
+        ("browser-check", "check JavaScript in the dedicated browser"),
+        ("browser-handoff", "reserve the dedicated browser tab for manual use"),
+        ("browser-resume", "release manual control of the dedicated browser"),
     ):
         commands.add_parser(command, help=help_text).add_argument("config", type=Path, metavar="YAML")
     args = parser.parse_args(argv)
 
     try:
         config = load_config(args.config)
+        if args.command.startswith("browser-"):
+            return browser_command(args.command, config.session)
         if args.command != "check-config":
             return run_calendar(config, once=args.command == "check-once")
     except ConfigError as error:
