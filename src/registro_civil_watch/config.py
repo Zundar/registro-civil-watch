@@ -85,7 +85,7 @@ class Calendar(Section):
 
 
 class Booking(Section):
-    mode: Literal["notify_only"] = "notify_only"
+    mode: Literal["notify_only", "auto_reserve"] = "notify_only"
     auto_payment: Disabled = False
 
 

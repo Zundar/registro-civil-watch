@@ -64,7 +64,7 @@ def test_paths_are_relative_to_config(monkeypatch, tmp_path):
         ("calendar", "url", "https://user:sample-secret@example.invalid", "calendar.url"),
         ("calendar", "url", "https://:sample-secret@example.invalid", "calendar.url"),
         ("calendar", "url", "https://sample-secret@example.invalid", "calendar.url"),
-        ("booking", "mode", "auto_reserve", "booking.mode"),
+        ("booking", "mode", "auto_book", "booking.mode"),
         ("booking", "auto_payment", True, "booking.auto_payment"),
         ("booking", "auto_payment", 0, "booking.auto_payment"),
         ("booking", "application_id", "sample-secret", "unknown field"),

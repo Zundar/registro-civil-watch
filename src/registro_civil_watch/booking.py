@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Callable
+import re
 import sqlite3
 
 from .browser import ProfileBusy, get_control, profile_control
@@ -32,6 +33,26 @@ class AgendaReading:
     slots: tuple[datetime, ...] = ()
     slot: datetime | None = None
     reference: str | None = field(default=None, repr=False)
+
+
+ARITHMETIC = re.compile(r"(\d{1,6})\s*([+\-*x×/÷])\s*(\d{1,6})\s*=?", re.IGNORECASE)
+
+
+def answer_arithmetic(question: str) -> int | None:
+    """Answer one unambiguous two-operand integer question, or return None."""
+    match = ARITHMETIC.fullmatch(question.strip())
+    if match is None:
+        return None
+    left, operator, right = int(match[1]), match[2].casefold(), int(match[3])
+    if operator == "+":
+        return left + right
+    if operator == "-":
+        return left - right
+    if operator in "*x×":
+        return left * right
+    if operator in "/÷" and right and left % right == 0:
+        return left // right
+    return None
 
 
 def record(db, application: str, status: str, slot: datetime, reference: str | None = None) -> None:
@@ -77,6 +98,8 @@ def advance(
     now: datetime,
     read: Callable[[datetime | None], AgendaReading],
     submit: Callable[[datetime], None],
+    *,
+    auto_reserve: bool,
 ) -> BookingStatus:
     row = db.execute("SELECT status, slot FROM booking_attempt WHERE application = ?", (application,)).fetchone()
     if row and row[0] == "confirmed":
@@ -98,6 +121,8 @@ def advance(
     slot = min((slot for slot in reading.slots if slot > now and slot != previous), default=None)
     if slot is None:
         return BookingStatus.NO_FUTURE_SLOT
+    if not auto_reserve:
+        return BookingStatus.AVAILABLE
 
     record(db, application, "intent", slot)
     try:
@@ -113,6 +138,8 @@ def book_next(
     now: datetime,
     read: Callable[[datetime | None], AgendaReading],
     submit: Callable[[datetime], None],
+    *,
+    auto_reserve: bool,
 ) -> BookingStatus:
     """Run one booking pass; the portal must bind every read to the selected application."""
     try:
@@ -125,6 +152,6 @@ def book_next(
                     "status TEXT NOT NULL CHECK (status IN ('intent','taken','confirmed')), "
                     "slot TEXT NOT NULL, reference TEXT)"
                 )
-                return advance(db, application, now, read, submit)
+                return advance(db, application, now, read, submit, auto_reserve=auto_reserve)
     except ProfileBusy:
         return BookingStatus.PAUSED
