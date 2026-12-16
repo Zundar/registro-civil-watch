@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
+from .agenda import labels_path, write_labels
 from .browser import BrowserUnavailable, ProfileBusy, get_control, managed_page, open_browser, profile_control, set_control
 from .config import Config, ConfigError
 
@@ -130,6 +131,10 @@ def open_agenda(page, config: Config, stage_id: str | None) -> SessionReading:
 
     try:
         page.goto(reading.agenda_url, wait_until="domcontentloaded", timeout=15_000)
+        write_labels(
+            page.evaluate("() => document.documentElement.outerHTML"),
+            labels_path(config.session.profile_path),
+        )
     except Error:
         return SessionReading(SessionStatus.UNAVAILABLE)
     return reading
