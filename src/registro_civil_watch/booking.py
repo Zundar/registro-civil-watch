@@ -1,0 +1,130 @@
+"""Persist booking intent independently of the browser control transaction."""
+
+from contextlib import closing
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import Callable
+import sqlite3
+
+from .browser import ProfileBusy, get_control, profile_control
+from .config import Session
+
+
+class BookingStatus(StrEnum):
+    UNVERIFIED = "UNVERIFIED"
+    AVAILABLE = "AVAILABLE"
+    NO_FUTURE_SLOT = "NO_FUTURE_SLOT"
+    SLOT_TAKEN = "SLOT_TAKEN"
+    RECONCILE = "RECONCILE"
+    PENDING_PAYMENT = "PENDING_PAYMENT"
+    PAUSED = "PAUSED"
+
+
+@dataclass(frozen=True)
+class AgendaReading:
+    status: BookingStatus
+    application: str = field(repr=False)
+    procedure: str
+    office: str
+    stage: str
+    certificate_count: int
+    slots: tuple[datetime, ...] = ()
+    slot: datetime | None = None
+    reference: str | None = field(default=None, repr=False)
+
+
+def record(db, application: str, status: str, slot: datetime, reference: str | None = None) -> None:
+    with db:
+        db.execute(
+            "INSERT INTO booking_attempt VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (application) DO UPDATE SET status = excluded.status, "
+            "slot = excluded.slot, reference = excluded.reference",
+            (application, status, slot.isoformat(), reference),
+        )
+
+
+def verified(reading: AgendaReading, application: str) -> bool:
+    return (reading.application, reading.procedure, reading.office, reading.certificate_count) == (
+        application, "8942", "213", 1,
+    )
+
+
+def reconcile(db, application: str, slot: datetime, reading: AgendaReading) -> BookingStatus:
+    if verified(reading, application):
+        if confirmed(reading):
+            record(db, application, "confirmed", reading.slot, reading.reference)
+            return BookingStatus.PENDING_PAYMENT
+        # SLOT_TAKEN means MEC rejected this specific attempt and ruled out a booking.
+        if reading.status == BookingStatus.SLOT_TAKEN and reading.slot == slot and reading.stage == "Agenda":
+            record(db, application, "taken", slot)
+            return BookingStatus.SLOT_TAKEN
+    return BookingStatus.RECONCILE
+
+
+def confirmed(reading: AgendaReading) -> bool:
+    return (
+        reading.status == BookingStatus.PENDING_PAYMENT
+        and reading.slot is not None
+        and reading.slot.utcoffset() is not None
+        and bool(reading.reference and reading.reference.strip())
+    )
+
+
+def advance(
+    db: sqlite3.Connection,
+    application: str,
+    now: datetime,
+    read: Callable[[datetime | None], AgendaReading],
+    submit: Callable[[datetime], None],
+) -> BookingStatus:
+    row = db.execute("SELECT status, slot FROM booking_attempt WHERE application = ?", (application,)).fetchone()
+    if row and row[0] == "confirmed":
+        return BookingStatus.PENDING_PAYMENT
+    previous = datetime.fromisoformat(row[1]) if row else None
+    if row and row[0] == "intent":
+        return reconcile(db, application, previous, read(previous))
+
+    reading = read(None)
+    if not verified(reading, application):
+        return BookingStatus.UNVERIFIED
+    if confirmed(reading):
+        record(db, application, "confirmed", reading.slot, reading.reference)
+        return BookingStatus.PENDING_PAYMENT
+    if reading.status != BookingStatus.AVAILABLE or reading.stage != "Agenda":
+        return BookingStatus.UNVERIFIED
+    if any(slot.utcoffset() is None for slot in reading.slots):
+        return BookingStatus.UNVERIFIED
+    slot = min((slot for slot in reading.slots if slot > now and slot != previous), default=None)
+    if slot is None:
+        return BookingStatus.NO_FUTURE_SLOT
+
+    record(db, application, "intent", slot)
+    try:
+        submit(slot)
+    except OSError:
+        pass
+    return reconcile(db, application, slot, read(slot))
+
+
+def book_next(
+    session: Session,
+    application: str,
+    now: datetime,
+    read: Callable[[datetime | None], AgendaReading],
+    submit: Callable[[datetime], None],
+) -> BookingStatus:
+    """Run one booking pass; the portal must bind every read to the selected application."""
+    try:
+        with profile_control(session, timeout=0) as control:
+            if get_control(control, "manual") == "active" or get_control(control, "mec_login") == "required":
+                return BookingStatus.PAUSED
+            with closing(sqlite3.connect(session.profile_path / "watcher-booking.sqlite3")) as db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS booking_attempt (application TEXT PRIMARY KEY, "
+                    "status TEXT NOT NULL CHECK (status IN ('intent','taken','confirmed')), "
+                    "slot TEXT NOT NULL, reference TEXT)"
+                )
+                return advance(db, application, now, read, submit)
+    except ProfileBusy:
+        return BookingStatus.PAUSED
