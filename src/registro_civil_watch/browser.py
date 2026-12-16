@@ -1,10 +1,11 @@
 """Optional browser access and durable manual control for one dedicated profile."""
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 import os
 from pathlib import Path
 import sqlite3
 
+from .cdp import cdp_transport
 from .config import ConfigError, Session
 
 PROBE = """
@@ -57,10 +58,14 @@ def open_browser(settings: Session):
     except ImportError:
         raise ConfigError("Install the browser extra to use browser commands.") from None
     try:
-        with sync_playwright() as playwright:
+        with ExitStack() as resources:
+            endpoint = None
             if settings.connection == "external_cdp":
+                endpoint = resources.enter_context(cdp_transport(settings.cdp_url))
+            playwright = resources.enter_context(sync_playwright())
+            if endpoint:
                 browser = playwright.chromium.connect_over_cdp(
-                    settings.cdp_url, timeout=10_000, no_defaults=True, is_local=False,
+                    endpoint, timeout=10_000, no_defaults=True, is_local=False,
                 )
                 if len(browser.contexts) != 1:
                     raise ConfigError("Connect to the dedicated Chrome instance with one profile context.")
@@ -90,7 +95,7 @@ def managed_page(context, db: sqlite3.Connection):
     if owned_target is not None:
         for page in context.pages:
             if target_id(context, page) == owned_target:
-                return page
+                return page, False
     page = context.new_page()
     try:
         page.set_content("<title>Registro Civil Watch</title><p>Registro Civil Watch</p>")
@@ -98,7 +103,7 @@ def managed_page(context, db: sqlite3.Connection):
     except BaseException:
         page.close()
         raise
-    return page
+    return page, True
 
 
 def probe_javascript(context) -> None:
@@ -111,22 +116,36 @@ def probe_javascript(context) -> None:
         page.close()
 
 
+def handoff(settings: Session) -> None:
+    if settings.connection != "external_cdp":
+        raise ConfigError("Manual handoff requires the dedicated external Chrome instance.")
+    with ExitStack() as browser:
+        page, created = None, False
+        try:
+            with profile_control(settings) as db:
+                context = browser.enter_context(open_browser(settings))
+                page, created = managed_page(context, db)
+                set_control(db, "manual", "active")
+        except BaseException:
+            if created:
+                with suppress(Exception):
+                    page.close()
+            raise
+
+
 def browser_command(command: str, settings: Session) -> int:
-    with profile_control(settings) as db:
-        if command == "browser-handoff":
-            if settings.connection != "external_cdp":
-                raise ConfigError("Manual handoff requires the dedicated external Chrome instance.")
-            with open_browser(settings) as context:
-                managed_page(context, db)
-            set_control(db, "manual", "active")
-            print("Manual control active. Open the dedicated Registro Civil Watch tab.")
-        elif command == "browser-resume":
+    if command == "browser-handoff":
+        handoff(settings)
+        print("Manual control active. Open the dedicated Registro Civil Watch tab.")
+    elif command == "browser-resume":
+        with profile_control(settings) as db:
             set_control(db, "manual", "released")
-            print("Manual control released.")
-        else:
+        print("Manual control released.")
+    else:
+        with profile_control(settings) as db:
             if get_control(db, "manual") == "active":
                 raise ConfigError("The dedicated browser is under manual control.")
             with open_browser(settings) as context:
                 probe_javascript(context)
-            print("Browser check OK (JavaScript).")
+        print("Browser check OK (JavaScript).")
     return 0

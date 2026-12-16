@@ -1,0 +1,97 @@
+"""Constrain Playwright CDP discovery and WebSocket upgrades to one loopback listener."""
+
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection, HTTPException
+import json
+import re
+from select import select
+import socket
+from socketserver import BaseRequestHandler, ThreadingTCPServer
+from threading import Thread
+from urllib.parse import SplitResult, urlsplit
+
+from .config import ConfigError, loopback_cdp
+
+LIMIT = 16_384
+
+
+def discover(endpoint: str) -> SplitResult:
+    try:
+        address = urlsplit(loopback_cdp(endpoint))
+        with closing(HTTPConnection(address.hostname, address.port, timeout=5)) as connection:
+            connection.request("GET", "/json/version")
+            response = connection.getresponse()
+            if response.status != 200:
+                raise ValueError
+            data = response.read(LIMIT + 1)
+        if len(data) > LIMIT:
+            raise ValueError
+        target = urlsplit(json.loads(data)["webSocketDebuggerUrl"])
+        if target.scheme != "ws" or target.netloc != address.netloc or target.query or target.fragment:
+            raise ValueError
+        if not re.fullmatch(r"/devtools/browser/[0-9a-f-]{36}", target.path):
+            raise ValueError
+    except (HTTPException, OSError, ValueError, KeyError, TypeError):
+        raise ConfigError("Chrome did not provide a WebSocket on the configured loopback listener.") from None
+    return target
+
+
+def read_upgrade(peer: socket.socket) -> tuple[bytes, bytes]:
+    data = b""
+    while b"\r\n\r\n" not in data:
+        block = peer.recv(4096)
+        if not block or len(data) + len(block) > LIMIT:
+            raise ValueError("Invalid WebSocket upgrade")
+        data += block
+    header, _, remainder = data.partition(b"\r\n\r\n")
+    return header, remainder
+
+
+def relay_bytes(left: socket.socket, right: socket.socket) -> None:
+    while True:
+        readable, _, _ = select([left, right], [], [])
+        for source in readable:
+            data = source.recv(65_536)
+            if not data:
+                return
+            destination = right if source is left else left
+            destination.sendall(data)
+
+
+def forward_upgrade(client: socket.socket, backend: socket.socket, target: SplitResult) -> None:
+    header, remaining = read_upgrade(client)
+    first, *headers = header.split(b"\r\n")
+    if first != f"GET {target.path} HTTP/1.1".encode("ascii"):
+        return
+    headers = [header for header in headers if not header.lower().startswith(b"host:")]
+    headers.insert(0, b"Host: " + target.netloc.encode("ascii"))
+    backend.sendall(b"\r\n".join([first, *headers, b"", b""]) + remaining)
+    response, remaining = read_upgrade(backend)
+    # Playwright follows WebSocket redirects, so only forward a successful upgrade.
+    if response.split(b"\r\n", 1)[0].startswith(b"HTTP/1.1 101 "):
+        client.sendall(response + b"\r\n\r\n" + remaining)
+        relay_bytes(client, backend)
+
+
+@contextmanager
+def cdp_transport(endpoint: str):
+    target = discover(endpoint)
+
+    class Handler(BaseRequestHandler):
+        def handle(self) -> None:
+            self.request.settimeout(10)
+            try:
+                with socket.create_connection((target.hostname, target.port), timeout=10) as backend:
+                    forward_upgrade(self.request, backend, target)
+            except (OSError, ValueError):
+                return
+
+    with ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        server.daemon_threads = True
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        try:
+            yield f"ws://127.0.0.1:{server.server_address[1]}{target.path}"
+        finally:
+            server.shutdown()
+            thread.join()
