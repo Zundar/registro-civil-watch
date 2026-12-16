@@ -36,6 +36,9 @@ def test_network_errors_and_unexpected_pages_are_not_login_required():
     assert classify_inbox(INBOX, 503) == SessionStatus.UNAVAILABLE
     assert classify_inbox("https://example.invalid/autenticacion/login_saml", 200) == SessionStatus.UNAVAILABLE
     assert classify_inbox("https://someone@auth.iduruguay.gub.uy/login", 200) == SessionStatus.UNAVAILABLE
+    assert classify_inbox("https://auth.iduruguay.gub.uy:8443/login", 200) == SessionStatus.UNAVAILABLE
+    assert classify_inbox("https://bpmgob.mec.gub.uy/another", 401) == SessionStatus.UNAVAILABLE
+    assert classify_inbox(INBOX, 401) == SessionStatus.LOGIN_REQUIRED
 
 
 def test_agenda_binding_deduplicates_two_links_in_one_row_without_clicking():
@@ -84,9 +87,11 @@ def test_login_notice_is_persisted_and_only_resume_rechecks_the_inbox(monkeypatc
     calls = []
     readings = iter([
         SessionReading(SessionStatus.LOGIN_REQUIRED),
+        SessionReading(SessionStatus.LOGIN_REQUIRED),
         SessionReading(SessionStatus.AGENDA_READY),
+        SessionReading(SessionStatus.UNAVAILABLE),
         SessionReading(SessionStatus.AGENDA_READY),
-        SessionReading(SessionStatus.AGENDA_READY),
+        SessionReading(SessionStatus.LOGIN_REQUIRED),
     ])
 
     @contextmanager
@@ -99,6 +104,7 @@ def test_login_notice_is_persisted_and_only_resume_rechecks_the_inbox(monkeypatc
     monkeypatch.setattr(session, "open_browser", open_fixture)
     monkeypatch.setattr(session, "managed_page", lambda *_args: (object(), False))
     monkeypatch.setattr(session, "read_inbox", lambda *_args: next(readings))
+    monkeypatch.setattr("registro_civil_watch.browser.time", lambda: 100.0)
     monkeypatch.delenv("MEC_APPLICATION_ID", raising=False)
 
     expired = session.inspect_session(config)
@@ -116,12 +122,20 @@ def test_login_notice_is_persisted_and_only_resume_rechecks_the_inbox(monkeypatc
 
     assert main(["browser-resume", str(path)]) == 0
     assert session.inspect_session(config).status == SessionStatus.UNAVAILABLE
+    retry = session.inspect_session(config)
+    assert retry.status == SessionStatus.LOGIN_REQUIRED and not retry.announce
+    with profile_control(config.session) as db:
+        set_control(db, "manual", "active")
+    assert main(["browser-resume", str(path)]) == 0
     recovered = session.inspect_session(config)
-    assert recovered.status == SessionStatus.AGENDA_READY and recovered.recovered_at is not None
-    assert session.inspect_session(load_config(path)).recovered_at == recovered.recovered_at
+    assert recovered.status == SessionStatus.AGENDA_READY and recovered.recovered_at == 100.0
+    offline = session.inspect_session(load_config(path))
+    assert offline.status == SessionStatus.UNAVAILABLE and offline.recovered_at == 100.0
     session.complete_recovery(config, recovered.recovered_at)
     assert session.inspect_session(config).recovered_at is None
-    assert calls == ["inbox"] * 5
+    expired_again = session.inspect_session(config)
+    assert expired_again.status == SessionStatus.LOGIN_REQUIRED and expired_again.announce
+    assert calls == ["inbox"] * 7
 
 
 def test_periodic_session_checks_wait_and_recheck_calendar_after_recovery(monkeypatch, tmp_path, capsys):

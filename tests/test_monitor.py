@@ -251,15 +251,19 @@ def test_same_queue_cannot_send_concurrent_requests_with_different_state_files(m
 def test_post_recovery_public_observation_can_satisfy_recovery_during_cooldown(monkeypatch, tmp_path):
     from registro_civil_watch.monitor import QueueGate
 
-    clock = iter([100, 100, 101, 170, 170, 171])
+    clock = iter([100, 100, 101, 170, 170, 171, 172])
     monkeypatch.setattr("registro_civil_watch.monitor.time", lambda: next(clock))
-    gate = QueueGate(tmp_path, "test", 60)
+    calendar = load_config(EXAMPLE).calendar
+    gate = QueueGate(tmp_path, "test", 60, calendar)
 
     assert gate.check(lambda _now: Reading(CLOSED), NOW).status == CLOSED
     assert gate.check(None, NOW, accept_since=101).status == UNKNOWN
     assert gate.check(lambda _now: Reading(CLOSED), NOW).status == CLOSED
-    restarted = QueueGate(tmp_path, "test", 60)
+    restarted = QueueGate(tmp_path, "test", 60, calendar)
     assert restarted.check(None, NOW, accept_since=101).status == CLOSED
+    different = calendar.model_copy(update={"expected_title": "Different procedure"})
+    mismatched = QueueGate(tmp_path, "test", 60, different)
+    assert mismatched.check(None, NOW, accept_since=101).status == UNKNOWN
 
 
 def test_partial_payload_and_ambiguous_times_preserve_the_previous_snapshot(tmp_path):

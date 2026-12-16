@@ -17,7 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 
 from .calendar import UNKNOWN, Reading, parse_calendar
-from .config import Config, ConfigError
+from .config import Calendar, Config, ConfigError
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -116,10 +116,12 @@ def queue_key(config: Config) -> str:
 
 
 class QueueGate:
-    def __init__(self, directory: Path, queue: str, interval: int):
+    def __init__(self, directory: Path, queue: str, interval: int, calendar: Calendar):
         directory.mkdir(parents=True, exist_ok=True)
         self.database = directory / f"{queue}.sqlite3"
         self.interval = interval
+        identity = (str(calendar.url), calendar.expected_title, calendar.office_id, calendar.office_label)
+        self.calendar = sha256(repr(identity).encode("utf-8")).hexdigest()
 
     def check(self, fetch, now: datetime, *, accept_since: float | None = None) -> Reading:
         with closing(sqlite3.connect(self.database, timeout=0)) as db, db:
@@ -130,11 +132,17 @@ class QueueGate:
                     return Reading(UNKNOWN, reason="queue request already in progress")
                 raise
             db.execute("CREATE TABLE IF NOT EXISTS next_poll (deadline REAL NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS last_reading (started_at REAL NOT NULL, status TEXT NOT NULL)")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS verified_reading ("
+                "calendar TEXT PRIMARY KEY, started_at REAL NOT NULL, status TEXT NOT NULL)"
+            )
             pending = db.execute("SELECT deadline FROM next_poll").fetchone()
             current = time()
             if accept_since is not None:
-                recent = db.execute("SELECT status FROM last_reading WHERE started_at >= ?", (accept_since,)).fetchone()
+                recent = db.execute(
+                    "SELECT status FROM verified_reading WHERE calendar = ? AND started_at >= ?",
+                    (self.calendar, accept_since),
+                ).fetchone()
                 if recent:
                     return Reading(recent[0], reason="queue already checked")
             if pending and pending[0] > current:
@@ -144,8 +152,11 @@ class QueueGate:
             db.execute("DELETE FROM next_poll")
             db.execute("INSERT INTO next_poll VALUES (?)", (deadline,))
             if reading.status != UNKNOWN:
-                db.execute("DELETE FROM last_reading")
-                db.execute("INSERT INTO last_reading VALUES (?, ?)", (current, reading.status))
+                db.execute(
+                    "INSERT INTO verified_reading VALUES (?, ?, ?) "
+                    "ON CONFLICT (calendar) DO UPDATE SET started_at = excluded.started_at, status = excluded.status",
+                    (self.calendar, current, reading.status),
+                )
             return reading
 
 

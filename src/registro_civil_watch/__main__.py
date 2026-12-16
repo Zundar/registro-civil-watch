@@ -16,7 +16,7 @@ from .session import SessionStatus, complete_recovery, inspect_session
 def calendar_reader(config: Config):
     zone = ZoneInfo(config.timezone)
     client = CalendarClient(config)
-    gate = QueueGate(config.state.coordination_directory, queue_key(config), config.schedule.poll_seconds)
+    gate = QueueGate(config.state.coordination_directory, queue_key(config), config.schedule.poll_seconds, config.calendar)
     return lambda accept_since=None: gate.check(client.check, datetime.now(zone), accept_since=accept_since)
 
 

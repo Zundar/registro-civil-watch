@@ -1,6 +1,6 @@
 """Read-only MEC session checks for the existing, explicitly selected stage."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import os
 import re
@@ -48,16 +48,16 @@ def classify_inbox(location: str, status: int | None) -> SessionStatus:
         return SessionStatus.UNAVAILABLE
     expected = urlsplit(MEC_INBOX)
     actual = urlsplit(location)
-    if actual.scheme != "https" or "@" in actual.netloc:
+    if actual.scheme != "https":
         return SessionStatus.UNAVAILABLE
-    if actual.hostname in LOGIN_HOSTS:
+    if actual.netloc in LOGIN_HOSTS:
         return SessionStatus.LOGIN_REQUIRED
     if actual.netloc != expected.netloc:
         return SessionStatus.UNAVAILABLE
-    if actual.path.rstrip("/") == "/autenticacion/login_saml" or status == 401:
+    if actual.path.rstrip("/") == "/autenticacion/login_saml":
         return SessionStatus.LOGIN_REQUIRED
     if actual == expected:
-        return SessionStatus.INBOX_UNVERIFIED
+        return SessionStatus.LOGIN_REQUIRED if status == 401 else SessionStatus.INBOX_UNVERIFIED
     return SessionStatus.UNAVAILABLE
 
 
@@ -120,6 +120,16 @@ def read_inbox(page, config: Config, stage_id: str | None) -> SessionReading:
         return SessionReading(SessionStatus.UNAVAILABLE)
 
 
+def read_browser_inbox(config: Config, db: sqlite3.Connection) -> SessionReading:
+    stage_id = application_id()
+    try:
+        with open_browser(config.session) as context:
+            page, _created = managed_page(context, db)
+            return read_inbox(page, config, stage_id)
+    except BrowserUnavailable:
+        return SessionReading(SessionStatus.UNAVAILABLE)
+
+
 def read_and_record_session(config: Config, db: sqlite3.Connection) -> SessionReading:
     if get_control(db, "manual") == "active":
         return SessionReading(SessionStatus.PAUSED)
@@ -127,22 +137,23 @@ def read_and_record_session(config: Config, db: sqlite3.Connection) -> SessionRe
     if previous == "required":
         return SessionReading(SessionStatus.LOGIN_REQUIRED, announce=False)
 
-    stage_id = application_id()
-    with open_browser(config.session) as context:
-        page, _created = managed_page(context, db)
-        reading = read_inbox(page, config, stage_id)
+    reading = read_browser_inbox(config, db)
     if reading.status == SessionStatus.LOGIN_REQUIRED:
         set_control(db, "mec_login", "required")
-    elif reading.status == SessionStatus.AGENDA_READY:
+        announce = get_control(db, "mec_login_notified") != "yes"
+        set_control(db, "mec_login_notified", "yes")
+        return replace(reading, announce=announce)
+    if reading.status == SessionStatus.AGENDA_READY:
         if previous == "returned":
-            set_control(db, "mec_recovery_at", str(time()))
+            if get_control(db, "mec_recovery_at") is None:
+                set_control(db, "mec_recovery_at", str(time()))
             set_control(db, "mec_login", "calendar_pending")
+            previous = "calendar_pending"
         elif previous != "calendar_pending":
             set_control(db, "mec_login", "verified")
-            return reading
-        return SessionReading(
-            reading.status, agenda_url=reading.agenda_url, recovered_at=float(get_control(db, "mec_recovery_at")),
-        )
+        set_control(db, "mec_login_notified", "no")
+    if previous == "calendar_pending":
+        return replace(reading, recovered_at=float(get_control(db, "mec_recovery_at")))
     return reading
 
 
@@ -165,5 +176,3 @@ def inspect_session(config: Config) -> SessionReading:
             return read_and_record_session(config, db)
     except ProfileBusy:
         return SessionReading(SessionStatus.PAUSED)
-    except BrowserUnavailable:
-        return SessionReading(SessionStatus.UNAVAILABLE)
