@@ -182,3 +182,15 @@ def test_browser_navigation_failure_is_unavailable_without_an_auth_notice(monkey
 
     assert read_inbox(page, config, "250001").status == SessionStatus.UNAVAILABLE
     page.content.assert_not_called()
+
+
+def test_relative_application_link_is_resolved_from_inbox():
+    html = inbox(row()).replace('/etapas/ejecutar/250001', 'ejecutar/250001')
+    assert match_agenda(html, "250001", INBOX).status == SessionStatus.AGENDA_READY
+
+
+def test_malformed_links_and_rows_with_missing_columns_are_unverified():
+    bad_link = inbox(row()).replace('/etapas/ejecutar/250001', 'https://[bad')
+    short_row = inbox(row()).replace("<td>Agenda</td>", "")
+    assert match_agenda(bad_link, "250001", INBOX).status == SessionStatus.APPLICATION_UNVERIFIED
+    assert match_agenda(short_row, "250001", INBOX).status == SessionStatus.APPLICATION_UNVERIFIED

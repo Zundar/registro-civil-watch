@@ -68,24 +68,24 @@ def matches_procedure(title: str) -> bool:
     return (
         {"inscripcion", "titulares"} <= terms
         and bool({"extranjera", "extranjeras", "extranjeros"} & terms)
-        and "representantes" not in terms
+        and not ({"representante", "representantes"} & terms)
     )
 
 
-def stage_link(href: str, expected_url: str) -> bool:
+def stage_link(href: str, inbox: str, expected_url: str) -> bool:
     try:
-        return urljoin(expected_url, href) == expected_url
+        return urljoin(inbox, href) == expected_url
     except ValueError:
         return False
 
 
-def existing_stage_rows(html: str, expected_url: str):
+def existing_stage_rows(html: str, inbox: str, expected_url: str):
     for table in BeautifulSoup(html, "html.parser").select("table"):
         fields = [normalize_label(cell.get_text(" ", strip=True)) for cell in table.select("thead th")]
         if not {"nombre", "etapa"} <= set(fields):
             continue
         for row in table.select("tbody tr"):
-            if not any(stage_link(link["href"], expected_url) for link in row.select("a[href]")):
+            if not any(stage_link(link["href"], inbox, expected_url) for link in row.select("a[href]")):
                 continue
             cells = row.find_all("td", recursive=False)
             if len(cells) == len(fields):
@@ -98,7 +98,7 @@ def match_agenda(html: str, stage_id: str | None, inbox: str) -> SessionReading:
     if stage_id is None:
         return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
     expected_url = urljoin(inbox, f"/etapas/ejecutar/{stage_id}")
-    rows = list(existing_stage_rows(html, expected_url))
+    rows = list(existing_stage_rows(html, inbox, expected_url))
     if len(rows) == 1:
         title, stage = rows[0]
         if matches_procedure(title) and normalize_label(stage) == "agenda":
