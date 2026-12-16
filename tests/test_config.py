@@ -57,6 +57,7 @@ def test_paths_are_relative_to_config(monkeypatch, tmp_path):
         ("http", "max_bytes", True, "http.max_bytes"),
         ("http", "tls_intermediates", "", "http.tls_intermediates"),
         ("state", "database", ".", "state.database"),
+        ("state", "database", 123, "state.database"),
         ("state", "database", "\0", "state.database"),
         ("calendar", "office_id", "   ", "calendar.office_id"),
         ("calendar", "url", "http://example.invalid", "calendar.url"),
