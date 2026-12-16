@@ -5,7 +5,6 @@ from http.client import HTTPException
 import os
 from pathlib import Path
 import sqlite3
-from time import time
 
 from .cdp import cdp_transport
 from .config import ConfigError, Session
@@ -153,11 +152,6 @@ def browser_command(command: str, settings: Session) -> int:
         print("Manual control active. Open the dedicated Registro Civil Watch tab.")
     elif command == "browser-resume":
         with profile_control(settings) as db:
-            if get_control(db, "manual") == "active":
-                if get_control(db, "mec_login") == "required":
-                    set_control(db, "mec_login_notified", "yes")
-                set_control(db, "mec_recovery_at", str(time()))
-                set_control(db, "mec_login", "returned")
             set_control(db, "manual", "released")
         print("Manual control released.")
     else:

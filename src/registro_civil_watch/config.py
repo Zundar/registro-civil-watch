@@ -138,7 +138,7 @@ class Notifications(Section):
     error_after_consecutive_failures: PositiveInt = 3
     notify_on_recovery: bool = True
     heartbeat_enabled: Disabled = False
-    channels: Annotated[list[Literal["console"]], Field(min_length=1, max_length=1)] = Field(
+    channels: Annotated[list[Literal["console", "telegram"]], Field(min_length=1, max_length=2)] = Field(
         default_factory=lambda: ["console"]
     )
 

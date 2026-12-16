@@ -20,6 +20,18 @@ uv run --locked --no-dev registro-civil-watch run config.example.yaml
 
 The watcher distinguishes `OPEN`, `CLOSED`, and `UNKNOWN`. Verified observations update the SQLite snapshot. An uncertain response preserves the previous slot list. The continuous watcher waits 60 seconds after each successful check by default and backs off after errors while respecting `Retry-After`. Stop it with Ctrl-C.
 
+The public watcher runs independently of Chrome and MEC login. In `data/state.sqlite3`, `slot_history` records each observed addition and removal alongside the latest snapshot. The first observation counts all visible slots as additions. The watcher prunes events older than `state.history_days` (default 30) on each poll. Inspect recent changes with
+
+```sh
+sqlite3 data/state.sqlite3 "SELECT datetime(observed_at, 'unixepoch') AS observed_utc, event, slot FROM slot_history ORDER BY id DESC LIMIT 20"
+```
+
+## Telegram alerts
+
+Set `notifications.channels` to `[console, telegram]` or `[telegram]` in your private YAML. Export `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, plus `TELEGRAM_MESSAGE_THREAD_ID` for a forum topic. The CLI does not load `.env` automatically. For Compose, mount your private YAML and pass these variables into the container.
+
+`run` sends new slots in Montevideo time with a link to the MEC inbox. The first snapshot, a transition from empty to open, and additions to an open calendar use `notify_on_first_open`, `notify_on_reopen`, and `notify_on_new_slots` respectively. Failed deliveries retry on the next verified poll while the slots remain available. A lost acknowledgement can cause a duplicate. `check-once` updates the snapshot and queues eligible changes for `run` without sending messages.
+
 ## Run in a container
 
 ```sh
@@ -47,7 +59,7 @@ Copy `config.example.yaml` to `config.yaml` before editing. The v4 YAML uses the
 | `schedule`, `http` | Positive integer intervals, response limits, and optional TLS chain file |
 | `state` | SQLite snapshot path, queue coordination directory, and history retention in days |
 | `booking`, `session`, `recovery` | Monitor mode, optional dedicated browser access, and disabled model recovery |
-| `notifications` | Console channel, change flags, and error threshold |
+| `notifications` | Console and optional Telegram channels, change flags, and error threshold |
 
 Relative database and TLS paths resolve against the directory of the YAML file. If the server omits intermediate certificates, set `http.tls_intermediates` to a PEM file of intermediates obtained from the issuing CA. The watcher still validates the hostname and requires a chain to a system-trusted root. In Compose, mount the PEM and your configuration read-only. The check rejects unknown or duplicate keys, explicit YAML tags, and values of the wrong type.
 
@@ -79,9 +91,9 @@ Run `registro-civil-watch browser-handoff config.yaml` on the watcher host to re
 
 ### Read-only MEC session checks
 
-Use the dedicated external Chrome configuration above and set `MEC_APPLICATION_ID` in the environment to the existing MEC stage identifier. Use `session-check config.yaml` for one inbox check, or `session-watch config.yaml` to check periodically while the browser is idle. The default session interval is 600 seconds. A detected login requirement pauses inbox requests until the owner completes a manual handoff and resumes the watcher. The commands report status without printing the application identifier or inbox contents.
+Use the dedicated external Chrome configuration above and set `MEC_APPLICATION_ID` in the environment to the existing MEC stage identifier. Use `session-check config.yaml` for one inbox check, or `session-watch config.yaml` to check periodically while the browser is idle. The default session interval is 600 seconds. When login is required, the next check runs in one hour. A successful login is detected automatically. Manual handoff still pauses browser checks until `browser-resume`. With Telegram enabled, `session-watch` reports a required login once per episode and confirms restored Agenda access if `notify_on_recovery` is enabled. Restarting the process resets this in-memory notification state. The commands report status without printing the application identifier or inbox contents.
 
-`session-open config.yaml` performs the same pinned-application verification and then opens the verified Agenda stage page once; it does not submit the form or pass any challenge, and it requires manual control to be released first. When the selected stage is verified after handoff, the session command rechecks the public calendar. If the shared queue is busy or its response is uncertain, the next session poll retries. A verified public reading taken after recovery also satisfies the check.
+`session-open config.yaml` performs the same pinned-application verification and then opens the verified Agenda stage page once; it does not submit the form or pass any challenge, and it requires manual control to be released first. Session commands never trigger a public calendar request. Run `run` and `session-watch` as separate processes.
 
 ## Test
 

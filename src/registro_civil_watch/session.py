@@ -1,18 +1,16 @@
 """Read-only MEC session checks for the existing, explicitly selected stage."""
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 import os
 import re
-import sqlite3
-from time import time
 import unicodedata
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
 from .agenda import labels_path, write_labels
-from .browser import BrowserUnavailable, ProfileBusy, get_control, managed_page, open_browser, profile_control, set_control
+from .browser import BrowserUnavailable, ProfileBusy, get_control, managed_page, open_browser, profile_control
 from .config import Config, ConfigError
 
 LOGIN_HOSTS = {"mi.iduruguay.gub.uy", "auth.iduruguay.gub.uy"}
@@ -33,8 +31,6 @@ class SessionStatus(StrEnum):
 class SessionReading:
     status: SessionStatus
     agenda_url: str | None = field(default=None, repr=False)
-    announce: bool = True
-    recovered_at: float | None = None
 
 
 def application_id() -> str | None:
@@ -140,69 +136,18 @@ def open_agenda(page, config: Config, stage_id: str | None) -> SessionReading:
     return reading
 
 
-def read_browser_inbox(config: Config, db: sqlite3.Connection, *, open_page: bool = False) -> SessionReading:
-    stage_id = application_id()
+def inspect_session(config: Config, *, open_page: bool = False) -> SessionReading:
     try:
-        with open_browser(config.session) as context:
-            page, _created = managed_page(context, db)
-            if open_page:
-                return open_agenda(page, config, stage_id)
-            return read_inbox(page, config, stage_id)
+        with profile_control(config.session, timeout=0) as db:
+            if get_control(db, "manual") == "active":
+                return SessionReading(SessionStatus.PAUSED)
+            stage_id = application_id()
+            with open_browser(config.session) as context:
+                page, _created = managed_page(context, db)
+                if open_page:
+                    return open_agenda(page, config, stage_id)
+                return read_inbox(page, config, stage_id)
+    except ProfileBusy:
+        return SessionReading(SessionStatus.PAUSED)
     except BrowserUnavailable:
         return SessionReading(SessionStatus.UNAVAILABLE)
-
-
-def read_and_record_session(config: Config, db: sqlite3.Connection, *, open_page: bool = False) -> SessionReading:
-    if get_control(db, "manual") == "active":
-        return SessionReading(SessionStatus.PAUSED)
-    previous = get_control(db, "mec_login")
-    if previous == "required":
-        return SessionReading(SessionStatus.LOGIN_REQUIRED, announce=False)
-
-    reading = read_browser_inbox(config, db, open_page=open_page)
-    if reading.status == SessionStatus.LOGIN_REQUIRED:
-        set_control(db, "mec_login", "required")
-        announce = get_control(db, "mec_login_notified") != "yes"
-        set_control(db, "mec_login_notified", "yes")
-        return replace(reading, announce=announce)
-    if reading.status == SessionStatus.AGENDA_READY:
-        if previous == "returned":
-            if get_control(db, "mec_recovery_at") is None:
-                set_control(db, "mec_recovery_at", str(time()))
-            set_control(db, "mec_login", "calendar_pending")
-            previous = "calendar_pending"
-        elif previous != "calendar_pending":
-            set_control(db, "mec_login", "verified")
-        set_control(db, "mec_login_notified", "no")
-    if previous == "calendar_pending":
-        return replace(reading, recovered_at=float(get_control(db, "mec_recovery_at")))
-    return reading
-
-
-def complete_recovery(config: Config, recovered_at: float) -> None:
-    try:
-        with profile_control(config.session, timeout=0) as db:
-            if (
-                get_control(db, "manual") != "active"
-                and get_control(db, "mec_login") == "calendar_pending"
-                and get_control(db, "mec_recovery_at") == str(recovered_at)
-            ):
-                set_control(db, "mec_login", "verified")
-    except ProfileBusy:
-        pass
-
-
-def inspect_session(config: Config) -> SessionReading:
-    try:
-        with profile_control(config.session, timeout=0) as db:
-            return read_and_record_session(config, db)
-    except ProfileBusy:
-        return SessionReading(SessionStatus.PAUSED)
-
-
-def open_session(config: Config) -> SessionReading:
-    try:
-        with profile_control(config.session, timeout=0) as db:
-            return read_and_record_session(config, db, open_page=True)
-    except ProfileBusy:
-        return SessionReading(SessionStatus.PAUSED)

@@ -17,7 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 
 from .calendar import UNKNOWN, Reading, parse_calendar
-from .config import Calendar, Config, ConfigError
+from .config import Config, ConfigError, Notifications
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -116,14 +116,12 @@ def queue_key(config: Config) -> str:
 
 
 class QueueGate:
-    def __init__(self, directory: Path, queue: str, interval: int, calendar: Calendar):
+    def __init__(self, directory: Path, queue: str, interval: int):
         directory.mkdir(parents=True, exist_ok=True)
         self.database = directory / f"{queue}.sqlite3"
         self.interval = interval
-        identity = (str(calendar.url), calendar.expected_title, calendar.office_id, calendar.office_label)
-        self.calendar = sha256(repr(identity).encode("utf-8")).hexdigest()
 
-    def check(self, fetch, now: datetime, *, accept_since: float | None = None) -> Reading:
+    def check(self, fetch, now: datetime) -> Reading:
         with closing(sqlite3.connect(self.database, timeout=0)) as db, db:
             try:
                 db.execute("BEGIN IMMEDIATE")
@@ -132,40 +130,30 @@ class QueueGate:
                     return Reading(UNKNOWN, reason="queue request already in progress")
                 raise
             db.execute("CREATE TABLE IF NOT EXISTS next_poll (deadline REAL NOT NULL)")
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS verified_reading ("
-                "calendar TEXT PRIMARY KEY, started_at REAL NOT NULL, status TEXT NOT NULL)"
-            )
             pending = db.execute("SELECT deadline FROM next_poll").fetchone()
             current = time()
-            if accept_since is not None:
-                recent = db.execute(
-                    "SELECT status FROM verified_reading WHERE calendar = ? AND started_at >= ?",
-                    (self.calendar, accept_since),
-                ).fetchone()
-                if recent:
-                    return Reading(recent[0], reason="queue already checked")
             if pending and pending[0] > current:
                 return Reading(UNKNOWN, retry_after=ceil(pending[0] - current), reason="queue cooldown")
             reading = fetch(now)
             deadline = time() + max(self.interval, reading.retry_after)
             db.execute("DELETE FROM next_poll")
             db.execute("INSERT INTO next_poll VALUES (?)", (deadline,))
-            if reading.status != UNKNOWN:
-                db.execute(
-                    "INSERT INTO verified_reading VALUES (?, ?, ?) "
-                    "ON CONFLICT (calendar) DO UPDATE SET started_at = excluded.started_at, status = excluded.status",
-                    (self.calendar, current, reading.status),
-                )
             return reading
 
 
 class SnapshotStore:
-    def __init__(self, path: Path, calendar: str):
+    def __init__(self, path: Path, calendar: str, history_days: int = 30):
+        self.history_days = history_days
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.calendar = calendar
         self.db.execute("CREATE TABLE IF NOT EXISTS calendar_snapshot (calendar TEXT PRIMARY KEY, slots TEXT NOT NULL)")
+
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS slot_history ("
+            "id INTEGER PRIMARY KEY, calendar TEXT NOT NULL, observed_at INTEGER NOT NULL, "
+            "slot TEXT NOT NULL, event TEXT NOT NULL, pending INTEGER NOT NULL)"
+        )
 
     def __enter__(self):
         return self
@@ -173,11 +161,15 @@ class SnapshotStore:
     def __exit__(self, *_error):
         self.db.close()
 
-    def record(self, reading: Reading) -> Changes:
-        if reading.status == UNKNOWN:
-            return Changes()
+    def record(self, reading: Reading, alerts: Notifications | None = None) -> Changes:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute(
+                "DELETE FROM slot_history WHERE calendar = ? AND observed_at < unixepoch() - ?",
+                (self.calendar, self.history_days * 86400),
+            )
+            if reading.status == UNKNOWN:
+                return Changes()
             row = self.db.execute(
                 "SELECT slots FROM calendar_snapshot WHERE calendar = ?", (self.calendar,),
             ).fetchone()
@@ -188,7 +180,37 @@ class SnapshotStore:
                 "ON CONFLICT (calendar) DO UPDATE SET slots = excluded.slots",
                 (self.calendar, json.dumps([value.isoformat() for value in reading.slots])),
             )
-        return Changes(tuple(sorted(current - previous)), tuple(sorted(previous - current)))
+            changes = Changes(tuple(sorted(current - previous)), tuple(sorted(previous - current)))
+            if changes.removed:
+                self.db.executemany(
+                    "UPDATE slot_history SET pending = 0 WHERE calendar = ? AND slot = ? AND pending = 1",
+                    [(self.calendar, slot.isoformat()) for slot in changes.removed],
+                )
+            notify = False
+            if alerts:
+                if row is None:
+                    notify = alerts.notify_on_first_open
+                elif not previous:
+                    notify = alerts.notify_on_reopen
+                else:
+                    notify = alerts.notify_on_new_slots
+            for event, slots in (("added", changes.added), ("removed", changes.removed)):
+                self.db.executemany(
+                    "INSERT INTO slot_history (calendar, observed_at, slot, event, pending) "
+                    "VALUES (?, unixepoch(), ?, ?, ?)",
+                    [(self.calendar, slot.isoformat(), event, notify and event == "added") for slot in slots],
+                )
+        return changes
+
+    def pending_slots(self):
+        return self.db.execute(
+            "SELECT id, slot FROM slot_history WHERE calendar = ? AND pending = 1 ORDER BY slot LIMIT 100",
+            (self.calendar,),
+        ).fetchall()
+
+    def mark_sent(self, rows):
+        with self.db:
+            self.db.executemany("UPDATE slot_history SET pending = 0 WHERE id = ?", [(key,) for key, _ in rows])
 
 
 def monitor(check, sleep, poll_seconds: int, max_backoff_seconds: int) -> None:

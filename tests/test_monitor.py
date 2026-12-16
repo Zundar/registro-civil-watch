@@ -248,22 +248,18 @@ def test_same_queue_cannot_send_concurrent_requests_with_different_state_files(m
     assert calls == ["request"]
 
 
-def test_post_recovery_public_observation_can_satisfy_recovery_during_cooldown(monkeypatch, tmp_path):
+def test_queue_cooldown_survives_restart(monkeypatch, tmp_path):
     from registro_civil_watch.monitor import QueueGate
 
     clock = iter([100, 100, 101, 170, 170, 171, 172])
     monkeypatch.setattr("registro_civil_watch.monitor.time", lambda: next(clock))
-    calendar = load_config(EXAMPLE).calendar
-    gate = QueueGate(tmp_path, "test", 60, calendar)
+    gate = QueueGate(tmp_path, "test", 60)
 
     assert gate.check(lambda _now: Reading(CLOSED), NOW).status == CLOSED
-    assert gate.check(None, NOW, accept_since=101).status == UNKNOWN
+    assert gate.check(None, NOW).status == UNKNOWN
     assert gate.check(lambda _now: Reading(CLOSED), NOW).status == CLOSED
-    restarted = QueueGate(tmp_path, "test", 60, calendar)
-    assert restarted.check(None, NOW, accept_since=101).status == CLOSED
-    different = calendar.model_copy(update={"expected_title": "Different procedure"})
-    mismatched = QueueGate(tmp_path, "test", 60, different)
-    assert mismatched.check(None, NOW, accept_since=101).status == UNKNOWN
+    restarted = QueueGate(tmp_path, "test", 60)
+    assert restarted.check(None, NOW).status == UNKNOWN
 
 
 def test_partial_payload_and_ambiguous_times_preserve_the_previous_snapshot(tmp_path):
@@ -360,3 +356,59 @@ def test_explicit_year_can_be_verified_without_a_weekday():
     assert parse(page(button("1 de enero de 2027 - 09:30"))).slots == (
         NOW.replace(year=2027, month=1, day=1, minute=30),
     )
+
+
+def test_history_and_pending_alerts_survive_restart(tmp_path):
+    path = tmp_path / "state.sqlite3"
+    alerts = load_config(EXAMPLE).notifications
+    opened = Reading(OPEN, slots=(NOW,))
+    with SnapshotStore(path, "office") as store:
+        store.record(opened, alerts)
+        store.record(Reading(UNKNOWN), alerts)
+    with SnapshotStore(path, "office", history_days=1) as store:
+        store.record(opened, alerts)
+        assert len(store.pending_slots()) == 1
+        store.record(Reading(CLOSED), alerts)
+        assert not store.pending_slots()
+        store.record(opened, alerts)
+        assert len(store.pending_slots()) == 1
+        assert store.db.execute("SELECT event FROM slot_history ORDER BY id").fetchall() == [
+            ("added",), ("removed",), ("added",),
+        ]
+        with store.db:
+            store.db.execute("UPDATE slot_history SET observed_at = observed_at - 90000 WHERE id < 3")
+        store.record(opened, alerts)
+        assert store.db.execute("SELECT id FROM slot_history").fetchall() == [(3,)]
+
+
+def test_telegram_retries_only_current_slots(monkeypatch, tmp_path, capsys):
+    import json
+    from registro_civil_watch import __main__ as cli
+
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text().replace("[console]", "[telegram]"))
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    assert main(["check-config", str(path)]) == 2
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:fake")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-42")
+    monkeypatch.setenv("TELEGRAM_MESSAGE_THREAD_ID", "7")
+    opened = Reading(OPEN, slots=(NOW,))
+    readings = iter([opened, Reading(UNKNOWN), opened, opened, opened, Reading(CLOSED)])
+    monkeypatch.setattr(cli, "calendar_reader", lambda config: lambda: next(readings))
+    monkeypatch.setattr(cli, "monitor", lambda check, *_: [check() for _ in range(5)])
+    sent = []
+
+    def post(request, timeout):
+        sent.append(json.loads(request.data))
+        if len(sent) == 1:
+            raise URLError(request.full_url)
+        return BytesIO(b'{"ok":true}')
+
+    monkeypatch.setattr(cli.telegram, "build_opener", lambda *_: SimpleNamespace(open=post))
+    assert main(["check-once", str(path)]) == 0
+    assert not sent
+    assert main(["run", str(path)]) == 0
+    assert len(sent) == 2 and sent[0] == sent[1]
+    assert sent[0]["chat_id"] == "-42" and sent[0]["message_thread_id"] == 7
+    assert "31.12.2026 09:00" in sent[0]["text"]
+    assert "123:fake" not in capsys.readouterr().err
