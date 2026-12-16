@@ -1,15 +1,18 @@
 """Bounded requests and persisted observations for the public calendar."""
 
-from contextlib import closing, contextmanager
+from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
+from hashlib import sha256
 import json
 from math import ceil
 from pathlib import Path
 import sqlite3
 import ssl
+from time import time
+from urllib.parse import parse_qsl, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 
@@ -31,6 +34,8 @@ def retry_seconds(value: str, now: datetime) -> int:
         return min(int(digits), 2_147_483_647)
     try:
         deadline = parsedate_to_datetime(value)
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
         return max(0, ceil((deadline - now).total_seconds()))
     except (ValueError, TypeError, OverflowError):
         return 0
@@ -91,6 +96,9 @@ class CalendarClient:
         data = response.read(limit + 1)
         if len(data) > limit:
             raise ValueError("Calendar response too large")
+        length = response.headers.get("Content-Length")
+        if length is not None and len(data) != int(length):
+            raise ValueError("Incomplete calendar response")
         return data.decode(response.headers.get_content_charset() or "utf-8")
 
 
@@ -100,18 +108,36 @@ class Changes:
     removed: tuple[datetime, ...] = ()
 
 
-@contextmanager
-def exclusive_watcher(database: Path):
-    database.parent.mkdir(parents=True, exist_ok=True)
-    # A separate SQLite lock keeps the snapshot database writable during network waits.
-    with closing(sqlite3.connect(database.with_suffix(database.suffix + ".poll-lock"), timeout=0)) as lock:
-        try:
-            lock.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError as error:
-            if error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
-                raise ConfigError("A watcher is already using this state database.") from None
-            raise
-        yield
+def queue_key(config: Config) -> str:
+    url = urlsplit(str(config.calendar.url))
+    identity = (url.netloc, url.path, sorted(parse_qsl(url.query)), config.calendar.office_id)
+    return sha256(repr(identity).encode("utf-8")).hexdigest()
+
+
+class QueueGate:
+    def __init__(self, directory: Path, queue: str, interval: int):
+        directory.mkdir(parents=True, exist_ok=True)
+        self.database = directory / f"{queue}.sqlite3"
+        self.interval = interval
+
+    def check(self, fetch, now: datetime) -> Reading:
+        with closing(sqlite3.connect(self.database, timeout=0)) as db, db:
+            try:
+                db.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as error:
+                if error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+                    raise ConfigError("A request for this queue is already in progress.") from None
+                raise
+            db.execute("CREATE TABLE IF NOT EXISTS next_poll (deadline REAL NOT NULL)")
+            pending = db.execute("SELECT deadline FROM next_poll").fetchone()
+            current = time()
+            if pending and pending[0] > current:
+                return Reading(UNKNOWN, retry_after=ceil(pending[0] - current), reason="queue cooldown")
+            reading = fetch(now)
+            deadline = time() + max(self.interval, reading.retry_after)
+            db.execute("DELETE FROM next_poll")
+            db.execute("INSERT INTO next_poll VALUES (?)", (deadline,))
+            return reading
 
 
 class SnapshotStore:

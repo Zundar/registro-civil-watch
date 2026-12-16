@@ -1,9 +1,7 @@
 services:
   watcher:
     build: .
+    user: "${WATCHER_UID:-65532}:${WATCHER_GID:-65532}"
     volumes:
       - ./config.example.yaml:/config/config.yaml:ro
-      - state:/config/data
-
-volumes:
-  state:
+      - ./data:/config/data

@@ -8,18 +8,19 @@ from zoneinfo import ZoneInfo
 
 from .calendar import UNKNOWN
 from .config import Config, ConfigError, load_config
-from .monitor import CalendarClient, SnapshotStore, exclusive_watcher, monitor
+from .monitor import CalendarClient, QueueGate, SnapshotStore, monitor, queue_key
 
 
 def run_calendar(config: Config, once: bool) -> int:
     zone = ZoneInfo(config.timezone)
     client = CalendarClient(config)
     office = f"{config.calendar.url} | {config.calendar.office_id} | {config.calendar.expected_title}"
+    gate = QueueGate(config.state.coordination_directory, queue_key(config), config.schedule.poll_seconds)
     last_status = None
-    with exclusive_watcher(config.state.database), SnapshotStore(config.state.database, office) as store:
+    with SnapshotStore(config.state.database, office) as store:
         def check():
             nonlocal last_status
-            reading = client.check(datetime.now(zone))
+            reading = gate.check(client.check, datetime.now(zone))
             changes = store.record(reading)
             if once or reading.status != last_status or changes.added or changes.removed:
                 suffix = f" ({reading.reason})" if reading.reason else ""

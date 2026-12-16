@@ -100,6 +100,7 @@ class Http(Section):
 
 class State(Section):
     database: ConfigPath = Path("data/state.sqlite3")
+    coordination_directory: ConfigPath = Path("data/coordination")
     history_days: PositiveInt = 30
 
 
@@ -164,6 +165,7 @@ def load_config(path: Path) -> Config:
 
     directory = path.absolute().parent
     config.state.database = directory / config.state.database
+    config.state.coordination_directory = directory / config.state.coordination_directory
     if config.http.tls_intermediates is not None:
         config.http.tls_intermediates = directory / config.http.tls_intermediates
     return config

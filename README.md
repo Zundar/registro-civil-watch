@@ -27,7 +27,14 @@ docker compose build
 docker compose run --rm watcher
 ```
 
-Compose mounts the sample YAML read-only and keeps the state directory on a named volume. The default command checks the sample configuration offline as an unprivileged user. Use `docker compose run --rm watcher run /config/config.yaml` to watch continuously.
+Compose mounts the sample YAML read-only. The default command checks the sample configuration offline as an unprivileged user. Before starting continuous monitoring on a Docker host, make `data` writable by the container user. Use your regular local user ID to share state and queue coordination between the CLI and Compose.
+
+```sh
+mkdir -p data
+WATCHER_UID="$(id -u)" WATCHER_GID="$(id -g)" docker compose run --rm watcher run /config/config.yaml
+```
+
+Keep the same coordination directory for any configurations that read the same queue on this host, even when their snapshot databases differ. By default it is `data/coordination` beside the YAML and includes the last `Retry-After` deadline.
 
 ## Configuration
 
@@ -38,7 +45,7 @@ Copy `config.example.yaml` to `config.yaml` before editing. The v4 YAML uses the
 | `version`, `timezone` | Schema version 4 and appointment time zone `America/Montevideo` |
 | `calendar` | Public HTTPS calendar, expected title and office, public entry point to the booking inbox |
 | `schedule`, `http` | Positive integer intervals, response limits, and optional TLS chain file |
-| `state` | SQLite path and history retention in days |
+| `state` | SQLite snapshot path, queue coordination directory, and history retention in days |
 | `booking`, `session`, `recovery` | Monitor mode with booking, session work, and model recovery disabled |
 | `notifications` | Console channel, change flags, and error threshold |
 

@@ -12,7 +12,7 @@ import pytest
 from registro_civil_watch.__main__ import main
 from registro_civil_watch.calendar import CLOSED, OPEN, UNKNOWN, Reading, parse_calendar
 from registro_civil_watch.config import ConfigError, load_config
-from registro_civil_watch.monitor import CalendarClient, SnapshotStore, exclusive_watcher, monitor, retry_seconds, tls_context
+from registro_civil_watch.monitor import CalendarClient, SnapshotStore, monitor, retry_seconds, tls_context
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config.example.yaml"
 NOW = datetime(2026, 12, 31, 9, tzinfo=ZoneInfo("America/Montevideo"))
@@ -221,20 +221,102 @@ def test_invalid_http_bodies_are_unknown(case):
     assert client.check(NOW) == Reading(UNKNOWN, reason="invalid calendar response")
 
 
-def test_second_watcher_cannot_send_a_request_with_the_same_state_file(monkeypatch, tmp_path, capsys):
+def test_same_queue_cannot_send_concurrent_requests_with_different_state_files(monkeypatch, tmp_path, capsys):
+    first = tmp_path / "first.yaml"
+    second = tmp_path / "second.yaml"
+    first.write_text(EXAMPLE.read_text())
+    second.write_text(EXAMPLE.read_text().replace("data/state.sqlite3", "other/state.sqlite3"))
+    calls = []
+
+    def check(_client, _now):
+        assert not calls
+        calls.append("request")
+        assert main(["check-once", str(second)]) == 2
+        return Reading(CLOSED)
+
+    monkeypatch.setattr(CalendarClient, "check", check)
+    assert main(["check-once", str(first)]) == 0
+    assert calls == ["request"]
+    assert "request for this queue is already in progress" in capsys.readouterr().err
+    assert main(["check-once", str(second)]) == 1
+    assert calls == ["request"]
+
+
+def test_partial_payload_and_ambiguous_times_preserve_the_previous_snapshot(tmp_path):
+    first = button("viernes 1 de enero - 09:30")
+    second = button("viernes 1 de enero - 09:45")
+    previous = parse(page(first + second))
+    response = Response(page(first).encode())
+    response.headers["Content-Length"] = str(len(page(first + second).encode()))
+    config = load_config(EXAMPLE)
+    client = CalendarClient(config, get=lambda _req, **_kw: response)
+
+    with SnapshotStore(tmp_path / "state.sqlite3", "office 213") as store:
+        store.record(previous)
+        partial = client.check(NOW)
+        ambiguous = parse(page(first + button("horario no reconocido")))
+        assert partial.status == ambiguous.status == UNKNOWN
+        store.record(partial)
+        store.record(ambiguous)
+        assert store.record(previous).added == ()
+
+
+def test_old_style_retry_after_is_interpreted_as_utc():
+    assert retry_seconds("Thu Dec 31 12:03:00 2026", NOW) == 180
+
+
+def test_warnings_hidden_inside_visible_wrappers_do_not_close_the_snapshot():
+    html = page(warning='<div id="form:warnSinCupos"><span hidden>No hay cupos disponibles</span></div>')
+    assert parse(html).status == UNKNOWN
+
+
+def test_cli_continuously_reports_new_times_and_applies_backoff(monkeypatch, tmp_path, capsys):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(EXAMPLE.read_text())
+    first = NOW.replace(minute=15)
+    second = NOW.replace(minute=30)
+    outcomes = iter([Reading(OPEN, (first,)), Reading(OPEN, (first, second)), Reading(UNKNOWN)])
+    delays = []
+    clock = [1_700_000_000.0]
+
+    def stop_after_three(seconds):
+        delays.append(seconds)
+        clock[0] += seconds
+        if len(delays) == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("registro_civil_watch.__main__.sleep", stop_after_three)
+    monkeypatch.setattr("registro_civil_watch.monitor.time", lambda: clock[0])
+    monkeypatch.setattr(CalendarClient, "check", lambda _client, _now: next(outcomes))
+
+    assert main(["run", str(config_file)]) == 130
+    assert delays == [60, 60, 120]
+    assert capsys.readouterr().out.splitlines() == [
+        "OPEN", "  2026-12-31T09:15-03:00",
+        "OPEN", "  2026-12-31T09:30-03:00",
+        "UNKNOWN",
+    ]
+
+
+def test_after_new_year_a_stale_weekday_is_not_moved_a_year_forward():
+    calendar = load_config(EXAMPLE).calendar
+    january = NOW.replace(year=2027, month=1, day=1)
+    old_label = page(button("jueves 31 de diciembre - 09:30"))
+
+    assert parse_calendar(old_label, calendar, january).status == UNKNOWN
+
+
+def test_retry_after_survives_cli_restart(monkeypatch, tmp_path, capsys):
     config_file = tmp_path / "config.yaml"
     config_file.write_text(EXAMPLE.read_text())
     calls = []
 
-    def check(_client, _now):
+    def blocked(_client, _now):
         calls.append("request")
-        return Reading(CLOSED)
+        return Reading(UNKNOWN, retry_after=120, reason="HTTP 429")
 
-    monkeypatch.setattr(CalendarClient, "check", check)
-    with exclusive_watcher(tmp_path / "data/state.sqlite3"):
-        assert main(["check-once", str(config_file)]) == 2
-
-    assert not calls
-    assert "already using this state database" in capsys.readouterr().err
-    assert main(["check-once", str(config_file)]) == 0
+    monkeypatch.setattr(CalendarClient, "check", blocked)
+    assert main(["check-once", str(config_file)]) == 1
+    assert main(["check-once", str(config_file)]) == 1
     assert calls == ["request"]
+    assert "queue cooldown" in capsys.readouterr().out

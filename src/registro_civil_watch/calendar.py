@@ -19,8 +19,9 @@ MONTHS = dict(zip(
     range(1, 13),
 ))
 MONTHS["setiembre"] = 9
+WEEKDAYS = "lunes martes miércoles jueves viernes sábado domingo".split()
 SLOT_LABEL = re.compile(
-    r"(?:[^\W\d_]+\s+)?(\d{1,2})\s+de\s+([^\W\d_]+)"
+    r"(?:([^\W\d_]+)\s+)?(\d{1,2})\s+de\s+([^\W\d_]+)"
     r"(?:\s+de\s+(\d{4}))?\s*[-–]\s*(\d{1,2}):(\d{2})",
     re.IGNORECASE,
 )
@@ -83,7 +84,7 @@ def parse_slot(text: str, now: datetime) -> datetime | None:
     match = SLOT_LABEL.fullmatch(normalized(text))
     if match is None:
         return None
-    day, month_label, year_label, hour, minute = match.groups()
+    weekday, day, month_label, year_label, hour, minute = match.groups()
     month = MONTHS.get(month_label)
     if month is None:
         return None
@@ -92,7 +93,24 @@ def parse_slot(text: str, now: datetime) -> datetime | None:
         slot = datetime(year, month, int(day), int(hour), int(minute), tzinfo=now.tzinfo)
     except ValueError:
         return None
-    return slot if slot > now else None
+    return slot if weekday is None or weekday == WEEKDAYS[slot.weekday()] else None
+
+
+def visible_text(tag: Tag) -> str:
+    return " ".join(value.strip() for value in tag.strings if visible(value.parent))
+
+
+def read_slots(buttons: list[Tag], now: datetime) -> Reading:
+    dates = set()
+    for button in buttons:
+        slot = parse_slot(visible_text(button), now)
+        if slot is None:
+            return Reading(UNKNOWN, reason="unrecognized available time")
+        if slot > now:
+            dates.add(slot)
+    if not dates:
+        return Reading(UNKNOWN, reason="no verified future time")
+    return Reading(OPEN, tuple(sorted(dates)))
 
 
 def parse_calendar(html: str, calendar: Calendar, now: datetime) -> Reading:
@@ -102,13 +120,9 @@ def parse_calendar(html: str, calendar: Calendar, now: datetime) -> Reading:
 
     buttons = [button for button in form.select(".btn-turno") if active_button(button)]
     if buttons:
-        slots = {parse_slot(button.get_text(" ", strip=True), now) for button in buttons}
-        slots.discard(None)
-        if slots:
-            return Reading(OPEN, tuple(sorted(slots)))
-        return Reading(UNKNOWN, reason="unrecognized available time")
+        return read_slots(buttons, now)
 
     warning = form.find(id="form:warnSinCupos")
-    if warning and visible(warning) and CLOSED_MESSAGE in normalized(warning.get_text(" ", strip=True)):
+    if warning and CLOSED_MESSAGE in normalized(visible_text(warning)):
         return Reading(CLOSED)
     return Reading(UNKNOWN, reason="no verified availability indicator")
