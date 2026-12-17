@@ -182,6 +182,7 @@ def test_open_agenda_navigates_only_after_the_configured_application_is_verified
     config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
     page = Mock(url=INBOX)
     page.evaluate.return_value = inbox(row())
+    page.wait_for_function.return_value.json_value.return_value = inbox(row())
     page.goto.return_value = SimpleNamespace(status=200)
     monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(Error=RuntimeError))
 

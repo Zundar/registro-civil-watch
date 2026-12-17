@@ -145,10 +145,15 @@ def open_agenda(page, config: Config, stage_id: str | None) -> SessionReading:
 
     try:
         page.goto(reading.agenda_url, wait_until="domcontentloaded", timeout=15_000)
-        write_labels(
-            page.evaluate("() => document.documentElement.outerHTML"),
-            labels_path(config.session.profile_path),
-        )
+        html = page.wait_for_function(
+            """() => {
+                const labels = [...document.querySelectorAll('label[id^="lblpreg_"][for]')];
+                return !labels.length || labels.some(label => label.innerText.trim())
+                    ? document.documentElement.outerHTML : null;
+            }""",
+            timeout=15_000,
+        ).json_value()
+        write_labels(html, labels_path(config.session.profile_path))
     except Error:
         return SessionReading(SessionStatus.UNAVAILABLE)
     return reading
