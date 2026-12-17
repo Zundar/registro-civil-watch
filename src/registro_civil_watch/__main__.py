@@ -1,4 +1,6 @@
 import argparse
+from contextlib import ExitStack
+from functools import cache
 from datetime import datetime
 from pathlib import Path
 import sqlite3
@@ -7,11 +9,11 @@ from time import sleep
 from zoneinfo import ZoneInfo
 
 from . import login, telegram
-from .browser import browser_command
+from .browser import browser_check, open_browser
 from .calendar import UNKNOWN
 from .config import Config, ConfigError, load_config
 from .monitor import CalendarClient, QueueGate, SnapshotStore, monitor, queue_key
-from .session import SessionStatus, inspect_session
+from .session import SessionStatus, application_id, inspect_session
 
 
 def calendar_reader(config: Config):
@@ -57,14 +59,21 @@ def run_calendar(config: Config, once: bool) -> int:
     return 0
 
 
-def run_session(config: Config, once: bool, *, open_agenda: bool = False) -> int:
-    if config.session.connection != "external_cdp":
-        raise ConfigError("Use dedicated external Chrome for MEC session checks and manual handoff.")
+def run_session(config: Config, stage_id: str, once: bool, *, open_agenda: bool = False) -> int:
+    with ExitStack() as stack:
+        @cache
+        def get_page():
+            return stack.enter_context(open_browser())
+
+        return poll_session(config, stage_id, get_page, once or open_agenda, open_agenda)
+
+
+def poll_session(config: Config, stage_id: str, get_page, once: bool, open_agenda: bool) -> int:
     previous = None
     login_notified = False
     active = config.model_copy(deep=True)
     while True:
-        status = inspect_session(active, open_page=open_agenda).status
+        status = inspect_session(active, stage_id, get_page, open_page=open_agenda).status
         if status == SessionStatus.LOGIN_REQUIRED:
             active.session.auto_login = False
         elif status == SessionStatus.AGENDA_READY:
@@ -72,20 +81,26 @@ def run_session(config: Config, once: bool, *, open_agenda: bool = False) -> int
         if status == SessionStatus.PENDING_PAYMENT:
             print(status, flush=True)
             return 0
-        if once or open_agenda:
+        if once:
             print(status, flush=True)
             return int(status != SessionStatus.AGENDA_READY)
         if status != previous and "console" in config.notifications.channels:
             print(status, flush=True)
-        if "telegram" in config.notifications.channels:
-            if status == SessionStatus.LOGIN_REQUIRED and not login_notified:
-                login_notified = telegram.send("Registro Civil — требуется вход в MEC.")
-            elif status == SessionStatus.AGENDA_READY and login_notified:
-                login_notified = False
-                if config.notifications.notify_on_recovery:
-                    telegram.send("Registro Civil — доступ к Agenda восстановлен.")
+        login_notified = report_login(config, status, login_notified)
         previous = status
         sleep(3600 if status == SessionStatus.LOGIN_REQUIRED else config.schedule.session_check_seconds)
+
+
+def report_login(config: Config, status: SessionStatus, notified: bool) -> bool:
+    if "telegram" not in config.notifications.channels:
+        return False
+    if status == SessionStatus.LOGIN_REQUIRED and not notified:
+        return telegram.send("Registro Civil — требуется вход в MEC.")
+    if status == SessionStatus.AGENDA_READY and notified:
+        if config.notifications.notify_on_recovery:
+            telegram.send("Registro Civil — доступ к Agenda восстановлен.")
+        return False
+    return notified
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -96,8 +111,6 @@ def main(argv: list[str] | None = None) -> int:
         ("check-once", "read the public calendar once"),
         ("run", "watch the public calendar continuously"),
         ("browser-check", "check JavaScript in the dedicated browser"),
-        ("browser-handoff", "reserve the dedicated browser tab for manual use"),
-        ("browser-resume", "release manual control of the dedicated browser"),
         ("login-save", "save private Usuario Gub.uy credentials for this OS user"),
         ("session-check", "read the existing MEC stage once"),
         ("session-open", "verify and open the existing MEC Agenda stage once"),
@@ -108,19 +121,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config(args.config)
-        if args.command == "login-save":
-            login.save_credentials()
-            print("Private login saved.")
-            return 0
-        if args.command in {"run", "session-watch", "check-config"} and "telegram" in config.notifications.channels:
-            telegram.validate_settings()
-        if args.command.startswith("browser-"):
-            return browser_command(args.command, config.session)
-        if args.command.startswith("session-"):
-            return run_session(config, once=args.command == "session-check",
-                               open_agenda=args.command == "session-open")
-        if args.command != "check-config":
-            return run_calendar(config, once=args.command == "check-once")
+        return dispatch(args, config)
     except ConfigError as error:
         print(error, file=sys.stderr)
         return 2
@@ -129,6 +130,25 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except KeyboardInterrupt:
         return 130
+
+
+def dispatch(args, config: Config) -> int:
+    if args.command == "login-save":
+        login.save_credentials()
+        print("Private login saved.")
+        return 0
+    if args.command in {"run", "session-watch", "check-config"} and "telegram" in config.notifications.channels:
+        telegram.validate_settings()
+    if args.command == "browser-check":
+        return browser_check(config.session)
+    if args.command.startswith("session-"):
+        if not config.session.enabled:
+            raise ConfigError("Enable session.enabled to use browser commands.")
+        stage_id = application_id(args.config.with_name(".env"))
+        return run_session(config, stage_id, once=args.command == "session-check",
+                           open_agenda=args.command == "session-open")
+    if args.command != "check-config":
+        return run_calendar(config, once=args.command == "check-once")
     print(f"Configuration OK ({config.booking.mode}, {', '.join(config.notifications.channels)}).")
     return 0
 

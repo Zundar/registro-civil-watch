@@ -62,61 +62,26 @@ def test_missing_wrong_or_ambiguous_application_cannot_be_opened(rows):
     assert outcome.agenda_url is None
 
 
-def test_application_id_comes_from_env_and_is_not_echoed(monkeypatch, capsys):
+def test_application_id_comes_from_env_and_is_not_echoed(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("MEC_APPLICATION_ID", "250001")
-    assert application_id() == "250001"
+    assert application_id(tmp_path / ".env") == "250001"
     assert capsys.readouterr().out == ""
     monkeypatch.setenv("MEC_APPLICATION_ID", "a mock invalid input")
     from registro_civil_watch.config import ConfigError
     with pytest.raises(ConfigError, match="MEC_APPLICATION_ID") as error:
-        application_id()
+        application_id(tmp_path / ".env")
     assert "mock invalid" not in str(error.value)
 
 
-def test_each_check_reads_inbox_unless_manual_or_busy(monkeypatch, tmp_path):
-    from contextlib import contextmanager
-
-    from registro_civil_watch import session
-    from registro_civil_watch.__main__ import main
+def test_busy_journal_does_not_launch(tmp_path):
+    from registro_civil_watch.browser import profile_control
     from registro_civil_watch.config import load_config
-    from registro_civil_watch.session import SessionReading
-
-    source = Path(__file__).resolve().parents[1] / "config.example.yaml"
-    path = tmp_path / "config.yaml"
-    path.write_text(source.read_text().replace("  enabled: false\n", "  enabled: true\n", 1))
-    config = load_config(path)
-    calls = []
-    readings = iter([
-        SessionReading(SessionStatus.LOGIN_REQUIRED),
-        SessionReading(SessionStatus.LOGIN_REQUIRED),
-        SessionReading(SessionStatus.AGENDA_READY),
-    ])
-
-    @contextmanager
-    def open_fixture(_settings):
-        calls.append("inbox")
-        if len(calls) == 2:
-            raise session.BrowserUnavailable("restarting")
-        yield object()
-
-    monkeypatch.setattr(session, "open_browser", open_fixture)
-    from types import SimpleNamespace
-    monkeypatch.setattr(session, "managed_page", lambda *_args: (SimpleNamespace(url=INBOX), False))
-    monkeypatch.setattr(session, "read_inbox", lambda *_args: next(readings))
-    monkeypatch.delenv("MEC_APPLICATION_ID", raising=False)
-    from registro_civil_watch.browser import profile_control, set_control
-    with profile_control(config.session) as db:
-        set_control(db, "mec_login", "required")  # Old databases must not suppress polling.
-    assert session.inspect_session(config).status == SessionStatus.LOGIN_REQUIRED
-    assert session.inspect_session(load_config(path)).status == SessionStatus.UNAVAILABLE
-    assert session.inspect_session(config).status == SessionStatus.LOGIN_REQUIRED
-    with profile_control(config.session) as db:
-        assert session.inspect_session(config).status == SessionStatus.PAUSED
-        set_control(db, "manual", "active")
-    assert session.inspect_session(config).status == SessionStatus.PAUSED
-    assert calls == ["inbox"] * 3
-    assert main(["browser-resume", str(path)]) == 0
-    assert session.inspect_session(config).status == SessionStatus.AGENDA_READY
+    from registro_civil_watch.session import inspect_session
+    config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
+    config.session.enabled = True
+    config.session.profile_path = tmp_path / "state"
+    with profile_control(config.session):
+        assert inspect_session(config, "123", lambda: pytest.fail("busy")).status == SessionStatus.PAUSED
 
 
 def test_periodic_session_checks_are_independent(monkeypatch, tmp_path, capsys):
@@ -125,9 +90,8 @@ def test_periodic_session_checks_are_independent(monkeypatch, tmp_path, capsys):
 
     source = Path(__file__).resolve().parents[1] / "config.example.yaml"
     path = tmp_path / "config.yaml"
-    path.write_text(source.read_text().replace(
-        "session:\n", "session:\n  connection: external_cdp\n  cdp_url: http://127.0.0.1:9222\n",
-    ).replace("[console]", "[console, telegram]"))
+    monkeypatch.setenv("MEC_APPLICATION_ID", "250001")
+    path.write_text(source.read_text().replace("enabled: false", "enabled: true", 1).replace("[console]", "[console, telegram]"))
     outcomes = iter(["LOGIN_REQUIRED", "LOGIN_REQUIRED", "UNAVAILABLE", "LOGIN_REQUIRED", "AGENDA_READY", "LOGIN_REQUIRED"])
     calls = []
     messages = []
@@ -237,21 +201,22 @@ def test_session_open_command_dispatches_one_verified_open(monkeypatch, tmp_path
 
     source = Path(__file__).resolve().parents[1] / "config.example.yaml"
     path = tmp_path / "config.yaml"
-    path.write_text(source.read_text())
+    path.write_text(source.read_text().replace("enabled: false", "enabled: true", 1))
+    monkeypatch.setenv("MEC_APPLICATION_ID", "250001")
     calls = []
     monkeypatch.setattr(cli, "run_session",
-                        lambda config, once, open_agenda=False: calls.append((once, open_agenda)) or 0)
+                        lambda config, stage_id, once, open_agenda=False: calls.append((once, open_agenda)) or 0)
 
     assert cli.main(["session-open", str(path)]) == 0
     assert calls == [(False, True)]
 
 
-def test_session_check_requires_a_browser_with_manual_handoff(capsys):
+def test_session_check_requires_enabled_browser(capsys):
     from registro_civil_watch.__main__ import main
 
     config = Path(__file__).resolve().parents[1] / "config.example.yaml"
     assert main(["session-check", str(config)]) == 2
-    assert "external Chrome" in capsys.readouterr().err
+    assert "session.enabled" in capsys.readouterr().err
 
 
 def test_relative_application_link_is_resolved_from_inbox():

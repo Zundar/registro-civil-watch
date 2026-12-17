@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 import os
+from pathlib import Path
 import re
 import unicodedata
 from urllib.parse import urljoin, urlsplit
@@ -14,7 +15,7 @@ from bs4 import BeautifulSoup
 from .login import sign_in
 from .agenda import labels_path, write_labels
 from .booking import booking_journal, record
-from .browser import BrowserUnavailable, ProfileBusy, get_control, managed_page, open_browser, profile_control
+from .browser import ProfileBusy, profile_control
 from .config import Config, ConfigError
 
 LOGIN_HOSTS = {"mi.iduruguay.gub.uy", "auth.iduruguay.gub.uy"}
@@ -38,10 +39,18 @@ class SessionReading:
     agenda_url: str | None = field(default=None, repr=False)
 
 
-def application_id() -> str | None:
+def application_id(env_file: Path) -> str:
     value = os.environ.get("MEC_APPLICATION_ID")
-    if value is not None and not re.fullmatch(r"[0-9]{1,24}", value):
-        raise ConfigError("MEC_APPLICATION_ID must contain a numeric stage identifier.")
+    if value is None:
+        try:
+            lines = env_file.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            raise ConfigError("Set MEC_APPLICATION_ID in the environment or .env beside the YAML.") from None
+        values = [line.strip().split("=", 1)[1] for line in lines if line.strip().startswith("MEC_APPLICATION_ID=")]
+        if len(values) == 1:
+            value = values[0]
+    if not value or not re.fullmatch(r"[0-9]{1,24}", value):
+        raise ConfigError("MEC_APPLICATION_ID must contain one numeric stage identifier.")
     return value
 
 
@@ -172,36 +181,27 @@ def read_receipt(page, url: str) -> tuple[datetime, str] | None:
     return slot.replace(tzinfo=ZoneInfo("America/Montevideo")), references[0]
 
 
-def inspect_page(config: Config, control, journal, stage_id: str | None, open_page: bool) -> SessionReading:
+def inspect_page(config: Config, journal, stage_id: str, get_page, open_page: bool) -> SessionReading:
     if journal.execute(
         "SELECT 1 FROM booking_attempt WHERE application = ? AND status = 'confirmed'", (stage_id,),
     ).fetchone():
         return SessionReading(SessionStatus.PENDING_PAYMENT)
-    with open_browser(config.session) as context:
-        page, _created = managed_page(context, control)
-        if re.fullmatch(r"/etapas/ejecutar/[0-9]+/1/?", urlsplit(page.url).path):
-            if not stage_id:
-                return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
-            expected = urljoin(MEC_INBOX, f"/etapas/ejecutar/{stage_id}/1")
-            receipt = read_receipt(page, expected)
-            if receipt is None:
-                return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
-            record(journal, stage_id, "confirmed", *receipt)
-            return SessionReading(SessionStatus.PENDING_PAYMENT)
-        if open_page:
-            return open_agenda(page, config, stage_id)
-        return read_inbox(page, config, stage_id)
+    page = get_page()
+    if re.fullmatch(r"/etapas/ejecutar/[0-9]+/1/?", urlsplit(page.url).path):
+        expected = urljoin(MEC_INBOX, f"/etapas/ejecutar/{stage_id}/1")
+        receipt = read_receipt(page, expected)
+        if receipt is None:
+            return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
+        record(journal, stage_id, "confirmed", *receipt)
+        return SessionReading(SessionStatus.PENDING_PAYMENT)
+    if open_page:
+        return open_agenda(page, config, stage_id)
+    return read_inbox(page, config, stage_id)
 
 
-def inspect_session(config: Config, *, open_page: bool = False) -> SessionReading:
+def inspect_session(config: Config, stage_id: str, get_page, *, open_page: bool = False) -> SessionReading:
     try:
-        with profile_control(config.session, timeout=0) as db:
-            if get_control(db, "manual") == "active":
-                return SessionReading(SessionStatus.PAUSED)
-            stage_id = application_id()
-            with booking_journal(config.session) as journal:
-                return inspect_page(config, db, journal, stage_id, open_page)
+        with profile_control(config.session, timeout=0), booking_journal(config.session) as journal:
+            return inspect_page(config, journal, stage_id, get_page, open_page)
     except ProfileBusy:
         return SessionReading(SessionStatus.PAUSED)
-    except BrowserUnavailable:
-        return SessionReading(SessionStatus.UNAVAILABLE)

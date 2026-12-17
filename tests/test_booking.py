@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from registro_civil_watch.booking import AgendaReading, BookingStatus, answer_arithmetic, book_next
-from registro_civil_watch.browser import profile_control, set_control
+from registro_civil_watch.browser import profile_control
 from registro_civil_watch.config import Session
 
 
@@ -100,12 +100,10 @@ def test_existing_booking_does_not_submit_and_requires_receipt(profile):
     submit.assert_not_called()
 
 
-def test_busy_profile_and_manual_control_leave_the_portal_untouched(profile):
+def test_busy_profile_leave_the_portal_untouched(profile):
     read, submit = Mock(), Mock()
-    with profile_control(profile) as db:
+    with profile_control(profile):
         assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.PAUSED
-        set_control(db, "manual", "active")
-    assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.PAUSED
     read.assert_not_called()
     submit.assert_not_called()
 

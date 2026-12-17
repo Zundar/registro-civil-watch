@@ -17,8 +17,9 @@ def saved(monkeypatch, tmp_path):
 
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / ".cache/ms-playwright"))
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MEC_APPLICATION_ID", "123")
     data = yaml.safe_load(EXAMPLE.read_text())
-    data["session"] = dict(enabled=True, auto_login=True, connection="external_cdp", cdp_url="http://127.0.0.1:9222")
+    data["session"] = dict(enabled=True, auto_login=True)
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(data))
     document = iter(["ar", "Pasaporte"])

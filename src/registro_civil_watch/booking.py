@@ -8,7 +8,7 @@ from typing import Callable
 import re
 import sqlite3
 
-from .browser import ProfileBusy, get_control, profile_control
+from .browser import ProfileBusy, profile_control
 from .config import Session
 
 
@@ -143,9 +143,7 @@ def book_next(
 ) -> BookingStatus:
     """Run one booking pass; the portal must bind every read to the selected application."""
     try:
-        with profile_control(session, timeout=0) as control:
-            if get_control(control, "manual") == "active":
-                return BookingStatus.PAUSED
+        with profile_control(session, timeout=0):
             with booking_journal(session) as db:
                 return advance(db, application, now, read, submit, auto_reserve=auto_reserve)
     except ProfileBusy:

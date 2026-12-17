@@ -165,7 +165,6 @@ def test_stand_unsupported_challenge_fails_closed_without_booking(profile, page)
 
 
 def test_open_receipt_precedes_inbox_and_stops_booking_after_restart(page, profile, monkeypatch):
-    from contextlib import nullcontext
     from pathlib import Path
     from unittest.mock import Mock
 
@@ -182,28 +181,20 @@ def test_open_receipt_precedes_inbox_and_stops_booking_after_restart(page, profi
     <div><p class="dialogo validacion-success">Reserva exitosa y PENDIENTE DE PAGO 15/01/2030 | 10:15 hs.</p>
     <p>Serie y número: ABC-1</p></div>
     """
-    monkeypatch.setenv("MEC_APPLICATION_ID", APPLICATION)
-    monkeypatch.setattr(session, "open_browser", lambda _: nullcontext(None))
-    monkeypatch.setattr(session, "managed_page", lambda *_: (page, False))
     monkeypatch.setattr(session, "read_inbox", lambda *_: pytest.fail("receipt lost to inbox navigation"))
     for invalid in (html.replace("15/01", "31/02"), html.replace("ABC-1", "---"),
                     html.replace("titulares", "otros"), html + html, html.replace("PENDIENTE", "NO PENDIENTE")):
         page.set_content(invalid)
-        assert session.inspect_session(config).status == session.SessionStatus.APPLICATION_UNVERIFIED
+        assert session.inspect_session(config, APPLICATION, lambda: page).status == session.SessionStatus.APPLICATION_UNVERIFIED
     page.set_content(html)
-    monkeypatch.delenv("MEC_APPLICATION_ID")
-    assert session.inspect_session(config).status == session.SessionStatus.APPLICATION_UNVERIFIED
-    monkeypatch.setenv("MEC_APPLICATION_ID", "250002")
-    assert session.inspect_session(config).status == session.SessionStatus.APPLICATION_UNVERIFIED
-    monkeypatch.setenv("MEC_APPLICATION_ID", APPLICATION)
-    assert session.inspect_session(config, open_page=True).status == "PENDING_PAYMENT"
+    assert session.inspect_session(config, "250002", lambda: page).status == session.SessionStatus.APPLICATION_UNVERIFIED
+    assert session.inspect_session(config, APPLICATION, lambda: page, open_page=True).status == "PENDING_PAYMENT"
     assert page.url == url
     with closing(sqlite3.connect(profile.profile_path / "watcher-booking.sqlite3")) as db:
         assert db.execute("SELECT * FROM booking_attempt").fetchall() == [
             (APPLICATION, "confirmed", FIRST.isoformat(), "ABC-1"),
         ]
-    monkeypatch.setattr(session, "open_browser", lambda _: pytest.fail("already confirmed"))
-    assert session.inspect_session(config).status == "PENDING_PAYMENT"
+    assert session.inspect_session(config, APPLICATION, lambda: pytest.fail("already confirmed")).status == "PENDING_PAYMENT"
     read, submit = Mock(), Mock()
     assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.PENDING_PAYMENT
     read.assert_not_called()

@@ -1,6 +1,5 @@
 """Load the public v4 configuration without logging supplied values."""
 
-from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -89,33 +88,15 @@ class Booking(Section):
     auto_payment: Disabled = False
 
 
-def loopback_cdp(endpoint: str) -> str:
-    try:
-        url = urlsplit(endpoint)
-        loopback = ip_address(url.hostname or "").is_loopback
-        port = url.port
-    except ValueError:
-        raise ValueError("Use an HTTP loopback IP and port for CDP") from None
-    if url.scheme != "http" or not loopback or not port:
-        raise ValueError("Use an HTTP loopback IP and port for CDP")
-    if any(delimiter in endpoint for delimiter in ("@", "?", "#")) or url.path not in ("", "/"):
-        raise ValueError("Use a bare CDP endpoint without credentials, path or parameters")
-    return endpoint
-
-
 class Session(Section):
     enabled: bool = False
     auto_login: bool = False
-    connection: Literal["local_chromium", "external_cdp"] = "local_chromium"
-    cdp_url: Annotated[str, AfterValidator(loopback_cdp)] | None = None
     profile_path: ConfigPath = Path("data/chrome")
 
     @model_validator(mode="after")
-    def validate_connection(self):
-        if self.auto_login and (not self.enabled or self.connection != "external_cdp"):
-            raise ValueError("Automatic login requires an enabled external_cdp session")
-        if (self.connection == "external_cdp") != (self.cdp_url is not None):
-            raise ValueError("Specify cdp_url only for external_cdp")
+    def validate_login(self):
+        if self.auto_login and not self.enabled:
+            raise ValueError("Automatic login requires an enabled session")
         return self
 
 
