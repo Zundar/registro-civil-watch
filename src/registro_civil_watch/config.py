@@ -105,12 +105,15 @@ def loopback_cdp(endpoint: str) -> str:
 
 class Session(Section):
     enabled: bool = False
+    auto_login: bool = False
     connection: Literal["local_chromium", "external_cdp"] = "local_chromium"
     cdp_url: Annotated[str, AfterValidator(loopback_cdp)] | None = None
     profile_path: ConfigPath = Path("data/chrome")
 
     @model_validator(mode="after")
     def validate_connection(self):
+        if self.auto_login and (not self.enabled or self.connection != "external_cdp"):
+            raise ValueError("Automatic login requires an enabled external_cdp session")
         if (self.connection == "external_cdp") != (self.cdp_url is not None):
             raise ValueError("Specify cdp_url only for external_cdp")
         return self

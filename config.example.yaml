@@ -13,6 +13,7 @@ booking:
   mode: notify_only
   auto_payment: false
 session:
+  auto_login: false
   enabled: false
 http:
   timeout_seconds: 15

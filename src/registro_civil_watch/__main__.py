@@ -6,7 +6,7 @@ import sys
 from time import sleep
 from zoneinfo import ZoneInfo
 
-from . import telegram
+from . import login, telegram
 from .browser import browser_command
 from .calendar import UNKNOWN
 from .config import Config, ConfigError, load_config
@@ -62,8 +62,13 @@ def run_session(config: Config, once: bool, *, open_agenda: bool = False) -> int
         raise ConfigError("Use dedicated external Chrome for MEC session checks and manual handoff.")
     previous = None
     login_notified = False
+    active = config.model_copy(deep=True)
     while True:
-        status = inspect_session(config, open_page=open_agenda).status
+        status = inspect_session(active, open_page=open_agenda).status
+        if status == SessionStatus.LOGIN_REQUIRED:
+            active.session.auto_login = False
+        elif status == SessionStatus.AGENDA_READY:
+            active.session.auto_login = config.session.auto_login
         if status == SessionStatus.PENDING_PAYMENT:
             print(status, flush=True)
             return 0
@@ -93,6 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         ("browser-check", "check JavaScript in the dedicated browser"),
         ("browser-handoff", "reserve the dedicated browser tab for manual use"),
         ("browser-resume", "release manual control of the dedicated browser"),
+        ("login-save", "save private Usuario Gub.uy credentials for this OS user"),
         ("session-check", "read the existing MEC stage once"),
         ("session-open", "verify and open the existing MEC Agenda stage once"),
         ("session-watch", "check the MEC inbox periodically while idle"),
@@ -102,6 +108,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config(args.config)
+        if args.command == "login-save":
+            login.save_credentials()
+            print("Private login saved.")
+            return 0
         if args.command in {"run", "session-watch", "check-config"} and "telegram" in config.notifications.channels:
             telegram.validate_settings()
         if args.command.startswith("browser-"):

@@ -89,7 +89,19 @@ For a dedicated external Chrome instance, set `connection: external_cdp` and e.g
 
 Run `registro-civil-watch browser-handoff config.yaml` on the watcher host to reserve the dedicated tab for the owner. Forward the debugging port over an authenticated SSH connection and inspect the **Registro Civil Watch** tab in Chrome DevTools. When finished, close the inspector and run `registro-civil-watch browser-resume config.yaml` on the watcher host. Public calendar checks continue during manual control.
 
-### Read-only MEC session checks
+### Optional foreign-document login
+
+For Usuario Gub.uy with a foreign document, set `session.auto_login: true` in the private YAML for an enabled external Chrome session. This is off by default. Run the following as the same Linux user that runs the watcher.
+
+```sh
+registro-civil-watch login-save config.yaml
+```
+
+Enter the two-letter country code, the exact Spanish document type (default `Pasaporte`), document number and password. Both number and password are hidden during entry. Saving again replaces the single login for this OS user. The file `~/.config/registro-civil-watch/login.json` is **plaintext** with mode `0600` in a private directory. Keep it out of backups and never enable browser tracing or verbose Playwright logging with real credentials. Delete the file and disable `auto_login` to remove access to saved credentials. Existing Chrome cookies are separate.
+
+On redirect to the ID Uruguay login page, the watcher selects Usuario Gub.uy and the foreign-document flow. It verifies the application again on return to MEC. Failed sign-in or a second factor leaves `LOGIN_REQUIRED`. The running watcher allows one attempt until Agenda is verified again. Restarting or running a one-shot command permits another attempt. Confirmed reservations still take precedence over sign-in.
+
+### MEC session checks
 
 Use the dedicated external Chrome configuration above and set `MEC_APPLICATION_ID` in the environment to the existing MEC stage identifier. Use `session-check config.yaml` for one inbox check, or `session-watch config.yaml` to check periodically while the browser is idle. The default session interval is 600 seconds. When login is required, the next check runs in one hour. A successful login is detected automatically. Manual handoff still pauses browser checks until `browser-resume`. With Telegram enabled, `session-watch` reports a required login once per episode and confirms restored Agenda access if `notify_on_recovery` is enabled. Restarting the process resets this in-memory notification state. The commands report status without printing the application identifier or inbox contents.
 

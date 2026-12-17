@@ -1,4 +1,4 @@
-"""Read-only MEC session checks for the existing, explicitly selected stage."""
+"""MEC session checks for the existing, explicitly selected stage."""
 
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 
+from .login import sign_in
 from .agenda import labels_path, write_labels
 from .booking import booking_journal, record
 from .browser import BrowserUnavailable, ProfileBusy, get_control, managed_page, open_browser, profile_control
@@ -110,6 +111,10 @@ def read_inbox(page, config: Config, stage_id: str | None) -> SessionReading:
     try:
         response = page.goto(MEC_INBOX, wait_until="domcontentloaded", timeout=15_000)
         status = classify_inbox(page.url, response.status if response else None)
+        if status == SessionStatus.LOGIN_REQUIRED and config.session.auto_login:
+            if not sign_in(page, MEC_INBOX):
+                return SessionReading(SessionStatus.LOGIN_REQUIRED)
+            status = SessionStatus.INBOX_UNVERIFIED
         if status == SessionStatus.INBOX_UNVERIFIED:
             html = page.evaluate(
                 "(inbox) => location.href === inbox ? document.documentElement.outerHTML : null", MEC_INBOX,
