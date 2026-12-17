@@ -138,3 +138,25 @@ def test_login_requires_opt_in_and_expected_origin(saved, monkeypatch):
     config.session.auto_login = False
     page = SimpleNamespace(url=LOGIN, goto=lambda *a, **k: SimpleNamespace(status=200))
     assert session.read_inbox(page, config, "123").status == session.SessionStatus.LOGIN_REQUIRED
+
+
+def test_mec_saml_redirect_finishes_before_auto_login(saved, monkeypatch):
+    pytest.importorskip("playwright.sync_api")
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from registro_civil_watch import login, session
+
+    saml = "https://bpmgob.mec.gub.uy/autenticacion/login_saml"
+    page = Mock(url=saml)
+    page.goto.return_value = SimpleNamespace(status=200)
+
+    def redirect(predicate, **kwargs):
+        assert not predicate("https://other.invalid/login")
+        assert predicate(LOGIN + "?client=test")
+        page.url = LOGIN + "?client=test"
+
+    page.wait_for_url.side_effect = redirect
+    field = Mock(side_effect=[True, False])
+    monkeypatch.setattr(login, "submit_field", field)
+    assert session.read_inbox(page, load_config(saved), "123").status == session.SessionStatus.LOGIN_REQUIRED
+    assert field.call_count == 2

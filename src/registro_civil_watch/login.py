@@ -84,14 +84,22 @@ def submit_field(page, selector: str, value: str, button: str) -> bool:
     return True
 
 
+def is_login_url(url: str) -> bool:
+    return urlsplit(url)._replace(query="", fragment="").geturl() == LOGIN
+
+
 def sign_in(page, inbox: str) -> bool:
     from playwright.sync_api import Error
 
-    url = urlsplit(page.url)
-    if url._replace(query="", fragment="").geturl() != LOGIN:
-        return False
-    country, document, username, password = credentials()
     try:
+        # MEC can finish DOMContentLoaded before the SAML form redirects.
+        if urlsplit(page.url)._replace(query="", fragment="").geturl().rstrip("/") == (
+            "https://bpmgob.mec.gub.uy/autenticacion/login_saml"
+        ):
+            page.wait_for_url(is_login_url, wait_until="domcontentloaded", timeout=15000)
+        if not is_login_url(page.url):
+            return False
+        country, document, username, password = credentials()
         page.locator("button").filter(has_text="Usuario Gub.uy").click(timeout=15000)
         page.get_by_text("No tengo documento uruguayo", exact=True).click(timeout=5000)
         page.select_option("#pais_emisor", value=country, timeout=10000)
