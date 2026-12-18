@@ -227,7 +227,7 @@ def test_open_delayed_agenda_in_chromium(page, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("scenario", "expected"), [
     ("empty", "CALENDAR_EMPTY"), ("dates", "CALENDAR_DATES"), ("broken", "UNAVAILABLE"),
-    ("wrong_action", "APPLICATION_UNVERIFIED"), ("lost", "RECONCILE"), ("receipt", "PENDING_PAYMENT"),
+    ("wrong_action", "APPLICATION_UNVERIFIED"), ("lost", "UNAVAILABLE"), ("receipt", "PENDING_PAYMENT"),
 ])
 def test_personal_calendar_once(page, profile, monkeypatch, scenario, expected):
     from pathlib import Path
@@ -291,13 +291,13 @@ def test_personal_calendar_once(page, profile, monkeypatch, scenario, expected):
         assert again.status == expected
         if scenario == "lost":
             assert reading.reason == "FORM_ERROR"
-            assert again.reason == "PREVIOUS_SUBMISSION"
-    assert posts == ([] if scenario == "wrong_action" else [action])
+            assert again.reason == "FORM_ERROR"
+    assert posts == ([] if scenario == "wrong_action" else [action] * (2 if scenario == "lost" else 1))
 
 
 @pytest.mark.parametrize(("scenario", "expected"), [
-    ("ok", "PENDING_PAYMENT"), ("later", "UNVERIFIED"), ("payment", "RECONCILE"),
-    ("different_time", "RECONCILE"), ("notify", "UNVERIFIED"), ("unknown", "UNVERIFIED"),
+    ("ok", "PENDING_PAYMENT"), ("later", "UNVERIFIED"), ("payment", "UNVERIFIED"),
+    ("different_time", "UNVERIFIED"), ("notify", "UNVERIFIED"), ("unknown", "UNVERIFIED"),
 ])
 def test_calendar_agent_on_existing_tab(page, profile, monkeypatch, scenario, expected):
     from pathlib import Path
@@ -338,11 +338,17 @@ def test_calendar_agent_on_existing_tab(page, profile, monkeypatch, scenario, ex
             return route.fulfill(content_type="text/html", body=f"<script>location.replace('{url}/1')</script>")
         return route.fulfill(content_type="text/html; charset=utf-8", body=receipt if posts else body)
 
-    def choose(prompt, _):
-        assert "private-fixture" not in prompt and "10:15" in prompt and "11:30" in prompt
-        return "1" if scenario == "later" else "2"
+    def choose(_, state, actions):
+        assert "private-fixture" not in str(state)
+        if "select_day" in actions:
+            return "select_day", actions["select_day"][0]
+        if "select_time" in actions:
+            return "select_time", actions["select_time"][0 if scenario == "later" else -1]
+        if "confirm_booking" in actions:
+            return "confirm_booking", None
+        return "stop", None
 
-    monkeypatch.setattr(agent.ai, "ask", choose)
+    monkeypatch.setattr(agent.ai, "decide", choose)
     page.route("**/*", route_request)
     page.goto(url)
     calendar = session.SessionReading(session.SessionStatus.CALENDAR_DATES, url, ("2030-02-15", "2030-01-15"))
@@ -351,14 +357,14 @@ def test_calendar_agent_on_existing_tab(page, profile, monkeypatch, scenario, ex
         if scenario == "ok":
             assert db.execute("SELECT status, slot FROM booking_attempt").fetchone() == ("confirmed", FIRST.isoformat())
             assert session.inspect_page(config, db, APPLICATION, lambda: pytest.fail("repeat"), True).status == expected
-        if expected == "RECONCILE":
-            assert db.execute("SELECT status FROM booking_attempt").fetchone() == ("intent",)
+        else:
+            assert db.execute("SELECT status FROM booking_attempt").fetchone() is None
     assert posts == ([action] if scenario == "ok" else [])
     if scenario != "notify":
         assert "private-fixture" not in (profile.profile_path / "agent.jsonl").read_text()
 
 
-def test_pending_form_can_recover_receipt_without_post(page, profile, monkeypatch):
+def test_final_booking_can_recover_receipt_without_post(page, profile, monkeypatch):
     from pathlib import Path
     from registro_civil_watch import session
     from registro_civil_watch.booking import booking_journal
@@ -377,9 +383,7 @@ def test_pending_form_can_recover_receipt_without_post(page, profile, monkeypatc
     page.goto(url + "/1")
     monkeypatch.setattr(page, "goto", lambda *args, **kwargs: type("Response", (), {"status": 200})())
     with booking_journal(profile) as db:
-        db.execute("CREATE TABLE pending_agenda (application TEXT PRIMARY KEY)")
-        db.execute("INSERT INTO pending_agenda VALUES (?)", (APPLICATION,))
-        reading = session.check_pending(page, config, db, APPLICATION, False)
+        session.record(db, APPLICATION, "intent", FIRST)
+        reading = session.check_booking(page, config, db, APPLICATION)
         assert reading.status == "PENDING_PAYMENT"
         assert db.execute("SELECT status FROM booking_attempt").fetchall() == [("confirmed",)]
-        assert not db.execute("SELECT 1 FROM pending_agenda").fetchall()

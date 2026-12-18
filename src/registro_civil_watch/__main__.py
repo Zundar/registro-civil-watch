@@ -6,10 +6,10 @@ from datetime import datetime
 from pathlib import Path
 import sqlite3
 import sys
-from time import sleep
+from time import sleep, time_ns
 from zoneinfo import ZoneInfo
 
-from . import agent, login, telegram
+from . import agent, login, telegram, telemetry
 from .browser import browser_check, open_browser
 from .calendar import OPEN, UNKNOWN
 from .config import Config, ConfigError, load_config
@@ -45,17 +45,29 @@ def run_calendar(config: Config, once: bool) -> int:
         target = application_id(config)
     pending = None
     queued = False
+    failures = 0
     with ExitStack() as stack:
         store = stack.enter_context(SnapshotStore(config.state.database, office, config.state.history_days))
         worker = stack.enter_context(ThreadPoolExecutor(max_workers=1)) if target else None
 
         def check():
-            nonlocal last_status, pending, queued
+            nonlocal last_status, pending, queued, failures
+            start = time_ns()
             reading = read()
             changes = store.record(reading, alerts)
-            if once or ("console" in config.notifications.channels and (
-                reading.status != last_status or changes.added or changes.removed
-            )):
+            changed = bool(reading.status != last_status or changes.added or changes.removed)
+            telemetry.emit(config, "calendar.poll", reading.status, start, log=changed)
+            if alerts and not once:
+                threshold = alerts.error_after_consecutive_failures
+                if reading.status == UNKNOWN:
+                    failures += 1
+                    if failures == threshold:
+                        telegram.notify(config, "Не удалось проверить календарь несколько раз подряд.")
+                else:
+                    if failures >= threshold and alerts.notify_on_recovery:
+                        telegram.notify(config, "Проверка календаря восстановлена.")
+                    failures = 0
+            if once or ("console" in config.notifications.channels and changed):
                 report_calendar(reading, reading.slots if once else changes.added)
             if worker and reading.status == OPEN and reading.slots:
                 queued = queued or bool(changes.added) or pending is None

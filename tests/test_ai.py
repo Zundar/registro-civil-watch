@@ -93,3 +93,26 @@ def test_timeouts_are_bounded(api):
         ai.ask("question", config)
     assert send.call_count == 3
     assert ai.sleep.call_count == 2
+
+
+@pytest.mark.parametrize("name,arguments,valid", [
+    ("select_day", {"option": 1}, True),
+    ("select_day", {"option": 0}, False),
+    ("select_day", {"option": True}, False),
+    ("select_day", {"option": 1, "selector": "button"}, False),
+    ("confirm_booking", {}, False),
+    ("navigate", {"url": "invalid"}, False),
+])
+def test_only_offered_tools(api, name, arguments, valid):
+    config, send = api
+    payload = {"status": "completed", "output": [{"type": "function_call", "name": name,
+                                                 "arguments": json.dumps(arguments)}]}
+    send.side_effect = lambda *_a, **_kw: BytesIO(json.dumps(payload).encode())
+    actions = {"select_day": [1], "stop": []}
+    if valid:
+        assert ai.decide(config, {}, actions) == ("select_day", 1)
+        body = json.loads(send.call_args.args[0].data)
+        assert body["parallel_tool_calls"] is False and body["store"] is False
+    else:
+        with pytest.raises(ai.InvalidAnswer):
+            ai.decide(config, {}, actions)

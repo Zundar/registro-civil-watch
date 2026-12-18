@@ -37,3 +37,8 @@ def send(config: Config, text: str) -> bool:
         pass
     print("Telegram delivery failed.", file=sys.stderr)
     return False
+
+
+def notify(config: Config, text: str) -> None:
+    if "telegram" in config.notifications.channels:
+        send(config, "Registro Civil — " + text)

@@ -57,11 +57,11 @@ def test_lost_response_and_restart_preserve_intent_until_definitive_confirmation
 
     submit = Mock(side_effect=lose_response)
     read = Mock(side_effect=[OPEN, replace(OPEN, status=BookingStatus.UNVERIFIED)])
-    assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.RECONCILE
+    assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.BOOKING_UNCONFIRMED
 
     # A freshly available calendar cannot tell whether the preceding request committed.
     read = Mock(return_value=OPEN)
-    assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.RECONCILE
+    assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.BOOKING_UNCONFIRMED
     read.assert_called_once_with(FIRST)
     read = Mock(return_value=booked(FIRST))
     assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.PENDING_PAYMENT
@@ -75,7 +75,7 @@ def test_interruption_during_submit_can_only_resume_with_a_read(profile):
         book_next(profile, APPLICATION, NOW, Mock(return_value=OPEN), submit, auto_reserve=True)
 
     read = Mock(return_value=replace(OPEN, status=BookingStatus.SLOT_TAKEN, slot=SECOND))
-    assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.RECONCILE
+    assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.BOOKING_UNCONFIRMED
     read.assert_called_once_with(FIRST)
     submit.assert_called_once_with(FIRST)
 

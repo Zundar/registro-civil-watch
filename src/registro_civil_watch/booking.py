@@ -17,7 +17,7 @@ class BookingStatus(StrEnum):
     AVAILABLE = "AVAILABLE"
     NO_FUTURE_SLOT = "NO_FUTURE_SLOT"
     SLOT_TAKEN = "SLOT_TAKEN"
-    RECONCILE = "RECONCILE"
+    BOOKING_UNCONFIRMED = "BOOKING_UNCONFIRMED"
     PENDING_PAYMENT = "PENDING_PAYMENT"
     PAUSED = "PAUSED"
 
@@ -81,7 +81,7 @@ def verified(reading: AgendaReading, application: str) -> bool:
     )
 
 
-def reconcile(db, application: str, slot: datetime, reading: AgendaReading) -> BookingStatus:
+def verify_submission(db, application: str, slot: datetime, reading: AgendaReading) -> BookingStatus:
     if verified(reading, application):
         if confirmed(reading):
             record(db, application, "confirmed", reading.slot, reading.reference)
@@ -90,7 +90,7 @@ def reconcile(db, application: str, slot: datetime, reading: AgendaReading) -> B
         if reading.status == BookingStatus.SLOT_TAKEN and reading.slot == slot and reading.stage == "Agenda":
             record(db, application, "taken", slot)
             return BookingStatus.SLOT_TAKEN
-    return BookingStatus.RECONCILE
+    return BookingStatus.BOOKING_UNCONFIRMED
 
 
 def confirmed(reading: AgendaReading) -> bool:
@@ -116,7 +116,7 @@ def advance(
         return BookingStatus.PENDING_PAYMENT
     previous = datetime.fromisoformat(row[1]) if row else None
     if row and row[0] == "intent":
-        return reconcile(db, application, previous, read(previous))
+        return verify_submission(db, application, previous, read(previous))
 
     reading = read(None)
     if not verified(reading, application):
@@ -139,7 +139,7 @@ def advance(
         submit(slot)
     except OSError:
         pass
-    return reconcile(db, application, slot, read(slot))
+    return verify_submission(db, application, slot, read(slot))
 
 
 def book_next(
