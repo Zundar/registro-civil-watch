@@ -119,7 +119,15 @@ def test_version_must_be_an_integer(tmp_path, capsys):
     assert main(["check-config", str(config_file)]) == 2
     assert "version" in capsys.readouterr().err
 
-def test_loaded_config_round_trips_without_losing_resolved_paths():
-    config = load_config(EXAMPLE)
+def test_loaded_config_round_trips_without_losing_resolved_paths(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_bytes(EXAMPLE.read_bytes())
+    env = tmp_path / ".env"
+    env.write_text("MEC_PASSWORD=private-fixture\n")
+    env.chmod(0o600)
+    config = load_config(path)
 
-    assert Config.model_validate(config.model_dump()) == config
+    public = config.model_dump()
+    assert "private-fixture" not in str(public)
+    assert Config.model_validate(public).model_dump() == public
+    assert public["state"]["database"] == tmp_path / "data/state.sqlite3"
