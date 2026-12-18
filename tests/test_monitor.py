@@ -412,3 +412,60 @@ def test_telegram_retries_only_current_slots(monkeypatch, tmp_path, capsys):
     assert sent[0]["chat_id"] == "-42" and sent[0]["message_thread_id"] == 7
     assert "31.12.2026 09:00" in sent[0]["text"]
     assert "123:fake" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode,command,expected", [
+    ("auto_reserve", "run", ["250001"]),
+    ("notify_only", "run", []),
+    ("auto_reserve", "check-once", []),
+])
+def test_agent_only_for_new_public_opening(tmp_path, monkeypatch, mode, command, expected):
+    from registro_civil_watch import __main__ as cli
+
+    path = tmp_path / "config.yaml"
+    path.write_text(EXAMPLE.read_text().replace("notify_only", mode).replace("  enabled: false", "  enabled: true"))
+    monkeypatch.setenv("MEC_APPLICATION_ID", "250001")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake")
+    calls = []
+    monkeypatch.setattr(cli.agent, "on_opening", lambda _, target: calls.append(target))
+    opened = Reading(OPEN, slots=(NOW,))
+    states = iter([opened] if command == "check-once" else [Reading(CLOSED), opened, opened, Reading(UNKNOWN), opened])
+    monkeypatch.setattr(cli, "calendar_reader", lambda config: lambda: next(states))
+    monkeypatch.setattr(cli, "monitor", lambda check, *_: [check() for _ in range(5)])
+    assert cli.main([command, str(path)]) == 0
+    assert calls == expected
+
+
+def test_agent_runs_in_background_and_coalesces_new_slots(tmp_path, monkeypatch):
+    from threading import Event
+    from registro_civil_watch import __main__ as cli
+
+    config = load_config(EXAMPLE)
+    config.state.database = tmp_path / "calendar.db"
+    config.booking.mode = "auto_reserve"
+    config.session.enabled = True
+    monkeypatch.setenv("MEC_APPLICATION_ID", "250001")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake")
+    started, finish = Event(), Event()
+    calls = []
+
+    def work(*_):
+        calls.append(1)
+        started.set()
+        finish.wait(5)
+
+    def watch(check, *_):
+        check()
+        assert started.wait(3)
+        try:
+            assert check().status == OPEN
+            assert calls == [1]
+        finally:
+            finish.set()
+
+    readings = iter([Reading(OPEN, slots=(NOW,)), Reading(OPEN, slots=(NOW, NOW.replace(hour=11)))])
+    monkeypatch.setattr(cli, "calendar_reader", lambda *_: lambda: next(readings))
+    monkeypatch.setattr(cli.agent, "on_opening", work)
+    monkeypatch.setattr(cli, "monitor", watch)
+    assert cli.run_calendar(config, False) == 0
+    assert calls == [1]

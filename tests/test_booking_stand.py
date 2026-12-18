@@ -277,7 +277,7 @@ def test_personal_calendar_once(page, profile, monkeypatch, scenario, expected):
         if request.url.endswith("/agenda_sae_api_disponibilidades"):
             days = ["10/02/2030", "31/01/2030"] if scenario == "dates" else []
             return route.fulfill(json={} if scenario == "broken" else {"disponibilidades": days})
-        body = form if not posts else receipt if scenario == "receipt" else office
+        body = form if not posts or scenario == "lost" else receipt if scenario == "receipt" else office
         return route.fulfill(content_type="text/html; charset=utf-8", body=body)
 
     page.route("**/*", route_request)
@@ -293,3 +293,93 @@ def test_personal_calendar_once(page, profile, monkeypatch, scenario, expected):
             assert reading.reason == "FORM_ERROR"
             assert again.reason == "PREVIOUS_SUBMISSION"
     assert posts == ([] if scenario == "wrong_action" else [action])
+
+
+@pytest.mark.parametrize(("scenario", "expected"), [
+    ("ok", "PENDING_PAYMENT"), ("later", "UNVERIFIED"), ("payment", "RECONCILE"),
+    ("different_time", "RECONCILE"), ("notify", "UNVERIFIED"), ("unknown", "UNVERIFIED"),
+])
+def test_calendar_agent_on_existing_tab(page, profile, monkeypatch, scenario, expected):
+    from pathlib import Path
+    from registro_civil_watch import agent, session
+    from registro_civil_watch.booking import booking_journal
+    from registro_civil_watch.config import load_config
+
+    profile.profile_path.mkdir(mode=0o700)
+    config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
+    config.session = profile
+    config.booking.mode = "notify_only" if scenario == "notify" else "auto_reserve"
+    monkeypatch.setenv("MEC_APPLICATION_ID", APPLICATION)
+    monkeypatch.setattr(session, "MEC_INBOX", "https://mec.invalid/etapas/inbox")
+    url = f"https://mec.invalid/etapas/ejecutar/{APPLICATION}"
+    action = url.replace("ejecutar/", "ejecutar_form/") + "/1"
+    heading = f"<h1>{session.PROCEDURE}</h1>"
+    body = heading + f"""
+    <input type=radio name=recurso_1 value=213 checked><input id=filto_cualquiera type=radio checked>
+    <div id=datepickerinline><table><tr>
+    <td data-year=2030 data-month=0 data-handler=selectDay><a href="#" onclick="hours.hidden=false;return false">15</a></td>
+    </tr></table></div>
+    <div id=hours hidden><div id=horas_cupos_disponibles_maniana>
+    <button type=button>11:30</button>
+    <button type=button onclick="summary.innerText='15/01/2030 {'10:30' if scenario=='different_time' else '10:15'}'">
+    {'unknown' if scenario=='unknown' else '10:15'}</button></div></div>
+    <p id=confirmar_fecha_hora_seleccionada>Seleccionar hora</p>
+    <script>const summary=document.querySelector('p')</script>
+    <form method=post action="{'/pagar' if scenario=='payment' else action}">
+    <button id=btn_siguiente_ciudadano>Siguiente</button></form>
+    <span>private-fixture</span>"""
+    receipt = heading + """<div><p class="dialogo validacion-success">Reserva exitosa y PENDIENTE DE PAGO 15/01/2030 | 10:15 hs.</p>
+    <p>Serie y número: ABC-1</p></div>"""
+    posts = []
+
+    def route_request(route):
+        if route.request.method == "POST":
+            posts.append(route.request.url)
+            return route.fulfill(content_type="text/html", body=f"<script>location.replace('{url}/1')</script>")
+        return route.fulfill(content_type="text/html; charset=utf-8", body=receipt if posts else body)
+
+    def choose(prompt, _):
+        assert "private-fixture" not in prompt and "10:15" in prompt and "11:30" in prompt
+        return "1" if scenario == "later" else "2"
+
+    monkeypatch.setattr(agent.ai, "ask", choose)
+    page.route("**/*", route_request)
+    page.goto(url)
+    calendar = session.SessionReading(session.SessionStatus.CALENDAR_DATES, url, ("2030-02-15", "2030-01-15"))
+    with booking_journal(profile) as db:
+        assert agent.reserve(page, config, db, APPLICATION, calendar) == expected
+        if scenario == "ok":
+            assert db.execute("SELECT status, slot FROM booking_attempt").fetchone() == ("confirmed", FIRST.isoformat())
+            assert session.inspect_page(config, db, APPLICATION, lambda: pytest.fail("repeat"), True).status == expected
+        if expected == "RECONCILE":
+            assert db.execute("SELECT status FROM booking_attempt").fetchone() == ("intent",)
+    assert posts == ([action] if scenario == "ok" else [])
+    if scenario != "notify":
+        assert "private-fixture" not in (profile.profile_path / "agent.jsonl").read_text()
+
+
+def test_pending_form_can_recover_receipt_without_post(page, profile, monkeypatch):
+    from pathlib import Path
+    from registro_civil_watch import session
+    from registro_civil_watch.booking import booking_journal
+    from registro_civil_watch.config import load_config
+
+    config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
+    config.session = profile
+    profile.profile_path.mkdir(mode=0o700)
+    monkeypatch.setenv("MEC_APPLICATION_ID", APPLICATION)
+    url = "https://mec.invalid/etapas/ejecutar/" + APPLICATION
+    monkeypatch.setattr(session, "read_inbox", lambda *_: session.SessionReading(session.SessionStatus.AGENDA_READY, url))
+    receipt = f"""<h1>{session.PROCEDURE}</h1><div>
+    <p class="dialogo validacion-success">Reserva exitosa y PENDIENTE DE PAGO 15/01/2030 | 10:15 hs.</p>
+    <p>Serie y número: ABC-1</p></div>"""
+    page.route("**/*", lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=receipt))
+    page.goto(url + "/1")
+    monkeypatch.setattr(page, "goto", lambda *args, **kwargs: type("Response", (), {"status": 200})())
+    with booking_journal(profile) as db:
+        db.execute("CREATE TABLE pending_agenda (application TEXT PRIMARY KEY)")
+        db.execute("INSERT INTO pending_agenda VALUES (?)", (APPLICATION,))
+        reading = session.check_pending(page, config, db, APPLICATION, False)
+        assert reading.status == "PENDING_PAYMENT"
+        assert db.execute("SELECT status FROM booking_attempt").fetchall() == [("confirmed",)]
+        assert not db.execute("SELECT 1 FROM pending_agenda").fetchall()

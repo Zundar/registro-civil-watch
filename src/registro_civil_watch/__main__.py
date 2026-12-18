@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from functools import cache
 from datetime import datetime
@@ -8,9 +9,9 @@ import sys
 from time import sleep
 from zoneinfo import ZoneInfo
 
-from . import login, telegram
+from . import agent, login, telegram
 from .browser import browser_check, open_browser
-from .calendar import UNKNOWN
+from .calendar import OPEN, UNKNOWN
 from .config import Config, ConfigError, load_config
 from .monitor import CalendarClient, QueueGate, SnapshotStore, monitor, queue_key
 from .session import SessionStatus, application_id, inspect_session
@@ -35,15 +36,32 @@ def run_calendar(config: Config, once: bool) -> int:
     office = f"{config.calendar.url} | {config.calendar.office_id} | {config.calendar.expected_title}"
     last_status = None
     alerts = config.notifications if "telegram" in config.notifications.channels else None
-    with SnapshotStore(config.state.database, office, config.state.history_days) as store:
+    target = None
+    if not once and config.booking.mode == "auto_reserve":
+        if not config.session.enabled or not config.session.openai_model or not config.env("OPENAI_API_KEY").strip():
+            raise ConfigError("auto_reserve requires session.enabled, session.openai_model and OPENAI_API_KEY.")
+        if config.session.auto_login:
+            login.credentials(config)
+        target = application_id(config)
+    pending = None
+    queued = False
+    with ExitStack() as stack:
+        store = stack.enter_context(SnapshotStore(config.state.database, office, config.state.history_days))
+        worker = stack.enter_context(ThreadPoolExecutor(max_workers=1)) if target else None
+
         def check():
-            nonlocal last_status
+            nonlocal last_status, pending, queued
             reading = read()
             changes = store.record(reading, alerts)
             if once or ("console" in config.notifications.channels and (
                 reading.status != last_status or changes.added or changes.removed
             )):
                 report_calendar(reading, reading.slots if once else changes.added)
+            if worker and reading.status == OPEN and reading.slots:
+                queued = queued or bool(changes.added) or pending is None
+                if queued and (pending is None or pending.done()):
+                    pending = worker.submit(agent.on_opening, config, target)
+                    queued = False
             if alerts and not once and reading.status != UNKNOWN:
                 while rows := store.pending_slots():
                     times = "\n".join(datetime.fromisoformat(slot).strftime("%d.%m.%Y %H:%M") for _, slot in rows)

@@ -272,13 +272,56 @@ def continue_agenda(page, config: Config, journal, stage_id: str) -> SessionRead
         journal.execute("DELETE FROM pending_agenda WHERE application = ?", (stage_id,))
     if receipt:
         return SessionReading(SessionStatus.PENDING_PAYMENT)
+    return read_dates(page, url, config, verified_form=True)
+
+
+def read_dates(page, url, config, *, verified_form=False):
+    from playwright.sync_api import Error
+
     try:
         dates = personal_dates(page, url, config.calendar.office_id)
     except (Error, ValueError):
         dates = None
     if dates is None:
         return SessionReading(SessionStatus.UNAVAILABLE)
-    return SessionReading(SessionStatus.CALENDAR_DATES if dates else SessionStatus.CALENDAR_EMPTY, dates=dates)
+    return SessionReading(SessionStatus.CALENDAR_DATES if dates else SessionStatus.CALENDAR_EMPTY,
+                          agenda_url=url if verified_form else None, dates=dates)
+
+
+def check_pending(page, config, journal, stage_id: str, slot_pending: bool) -> SessionReading:
+    """Read the inbox link only. A fresh question never proves a previous POST failed."""
+    from playwright.sync_api import Error
+
+    unresolved = SessionReading(SessionStatus.RECONCILE, reason="PREVIOUS_SUBMISSION")
+    if stage_id != application_id(config):
+        return unresolved
+    current = read_inbox(page, config, stage_id)
+    url = current.agenda_url
+    if not url or current.status != SessionStatus.AGENDA_READY:
+        return unresolved
+    try:
+        response = page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        if not response or response.status != 200:
+            return unresolved
+        if page.url == url + "/1":
+            receipt = read_receipt(page, page.url)
+            if not receipt:
+                return unresolved
+            record(journal, stage_id, "confirmed", *receipt)
+            result = SessionReading(SessionStatus.PENDING_PAYMENT)
+        elif (not slot_pending and page.url == url and page.locator('input[name^="recurso_"]:visible').count()
+              and normalize_label(page.locator("h1:visible").inner_text(timeout=3_000)) == PROCEDURE
+              and not page.locator("p.dialogo.validacion-success:visible").count()):
+            result = read_dates(page, url, config)
+            if result.status not in {SessionStatus.CALENDAR_DATES, SessionStatus.CALENDAR_EMPTY}:
+                return unresolved
+        else:
+            return unresolved
+    except Error:
+        return unresolved
+    with journal:
+        journal.execute("DELETE FROM pending_agenda WHERE application = ?", (stage_id,))
+    return result
 
 
 def inspect_page(config: Config, journal, stage_id: str, get_page, open_page: bool) -> SessionReading:
@@ -296,11 +339,11 @@ def inspect_page(config: Config, journal, stage_id: str, get_page, open_page: bo
         return SessionReading(SessionStatus.PENDING_PAYMENT)
     if open_page:
         journal.execute("CREATE TABLE IF NOT EXISTS pending_agenda (application TEXT PRIMARY KEY)")
-        if journal.execute(
-            "SELECT 1 FROM pending_agenda WHERE application = ? UNION ALL "
-            "SELECT 1 FROM booking_attempt WHERE application = ? AND status = 'intent'", (stage_id, stage_id),
-        ).fetchone():
-            return SessionReading(SessionStatus.RECONCILE, reason="PREVIOUS_SUBMISSION")
+        slot_pending = journal.execute(
+            "SELECT 1 FROM booking_attempt WHERE application = ? AND status = 'intent'", (stage_id,),
+        ).fetchone()
+        if slot_pending or journal.execute("SELECT 1 FROM pending_agenda WHERE application = ?", (stage_id,)).fetchone():
+            return check_pending(page, config, journal, stage_id, bool(slot_pending))
         reading = open_agenda(page, config, stage_id)
         if reading.status == SessionStatus.AGENDA_FILLED:
             return continue_agenda(page, config, journal, stage_id)

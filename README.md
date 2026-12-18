@@ -115,6 +115,14 @@ Put a single `MEC_APPLICATION_ID=123456` line with the numeric stage ID in `.env
 
 The public calendar runs independently with `run`.
 
+### Optional single-reservation agent
+
+The default `booking.mode: notify_only` never launches a booking agent. **Setting `booking.mode: auto_reserve` authorizes a real reservation** for the stage in `MEC_APPLICATION_ID`. Use the browser extra, enable the session and automatic login, and configure OpenAI as above. Use one persistent private profile directory per deployment. The agent currently supports only the verified single-certificate procedure at office 213. Keep `auto_payment: false`.
+
+Run `uv run --locked --extra browser registro-civil-watch run config.yaml`. A public opening at startup or newly added times trigger one background worker. Public polling continues independently. Neither `check-once` nor `session-open` starts the slot agent. The agent uses the same authenticated page throughout a pass. It checks dates in order, asks the model for a numbered choice from the displayed times and independently verifies the earliest future time in Montevideo. The model cannot supply code, URLs or selectors. Submission requires a matching date and time in the summary and the expected Agenda form. Unrecognized controls stop the attempt.
+
+The agent writes a private `agent.jsonl` inside `session.profile_path` with timestamps, event types, calendar response status, selectors, time panel structure, options and outcomes. It excludes raw pages, response bodies and credentials. A booking intent is saved before clicking the time. A confirmed receipt prevents further bookings for that stage. A pending submission allows a read-only check via the inbox link, never a blind resubmission. A newly displayed question alone cannot rule out an existing booking. There is no automatic payment. The positive availability flow has been exercised on a local stand and still needs verification against live available slots.
+
 ### Existing MEC reservation
 
 The first check consults `watcher-booking.sqlite3` in the configured state directory before starting Chromium. A saved confirmation for this ID returns `PENDING_PAYMENT` and prevents another submission. This is a historical result and does not verify current payment or expiry. During a run, a receipt on the current page is checked before navigating away. Keep the journal across restarts. A new process cannot recover a receipt from an old Chrome tab.
