@@ -95,6 +95,16 @@ Use the dedicated external Chrome configuration above and set `MEC_APPLICATION_I
 
 `session-open config.yaml` performs the same pinned-application verification and then opens the verified Agenda stage page once; it does not submit the form or pass any challenge, and it requires manual control to be released first. Session commands never trigger a public calendar request. Run `run` and `session-watch` as separate processes.
 
+## Secret checks
+
+Install Gitleaks 8.30.1 and enable the staged-file check once per clone. If a pre-commit hook already exists, merge the check into it.
+
+```sh
+install -m 755 .githooks/pre-commit "$(git rev-parse --git-path hooks)/pre-commit"
+```
+
+CI scans incoming commits before running tests and Docker checks. Keep real credentials and private state out of Git even when the scanner reports no findings.
+
 ## Test
 
 ```sh
