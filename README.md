@@ -119,6 +119,16 @@ The public calendar runs independently with `run`.
 
 The first check consults `watcher-booking.sqlite3` in the configured state directory before starting Chromium. A saved confirmation for this ID returns `PENDING_PAYMENT` and prevents another submission. This is a historical result and does not verify current payment or expiry. During a run, a receipt on the current page is checked before navigating away. Keep the journal across restarts. A new process cannot recover a receipt from an old Chrome tab.
 
+## Secret checks
+
+Install Gitleaks 8.30.1 and enable the staged-file check once per clone. If a pre-commit hook already exists, merge the check into it.
+
+```sh
+install -m 755 .githooks/pre-commit "$(git rev-parse --git-path hooks)/pre-commit"
+```
+
+CI scans incoming commits before running tests and Docker checks. Keep real credentials and private state out of Git even when the scanner reports no findings.
+
 ## Test
 
 ```sh
