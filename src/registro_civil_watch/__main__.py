@@ -84,6 +84,8 @@ def poll_session(config: Config, stage_id: str, get_page, once: bool, open_agend
             return 0
         if once:
             print(status, *reading.dates, flush=True)
+            if reading.reason:
+                print(reading.reason, file=sys.stderr, flush=True)
             return int(status not in {SessionStatus.AGENDA_READY, SessionStatus.CALENDAR_DATES, SessionStatus.CALENDAR_EMPTY})
         if status != previous and "console" in config.notifications.channels:
             print(status, flush=True)

@@ -271,7 +271,7 @@ def test_personal_calendar_once(page, profile, monkeypatch, scenario, expected):
             posts.append(request.url)
             assert request.url == action and "pregunta=0" in request.post_data
             if scenario == "lost":
-                return route.abort()
+                return route.fulfill(content_type="text/html", body="<p class='dialogo validacion-error'>Error</p>")
             target = url + ("/1" if scenario == "receipt" else "")
             return route.fulfill(content_type="text/html", body=f"<script>location.replace('{target}')</script>")
         if request.url.endswith("/agenda_sae_api_disponibilidades"):
@@ -287,5 +287,9 @@ def test_personal_calendar_once(page, profile, monkeypatch, scenario, expected):
     if scenario == "dates":
         assert reading.dates == ("2030-01-31", "2030-02-10")
     if scenario in {"lost", "receipt"}:
-        assert session.inspect_session(config, APPLICATION, lambda: page, open_page=True).status == expected
+        again = session.inspect_session(config, APPLICATION, lambda: page, open_page=True)
+        assert again.status == expected
+        if scenario == "lost":
+            assert reading.reason == "FORM_ERROR"
+            assert again.reason == "PREVIOUS_SUBMISSION"
     assert posts == ([] if scenario == "wrong_action" else [action])

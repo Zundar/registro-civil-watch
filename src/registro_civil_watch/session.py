@@ -43,6 +43,7 @@ class SessionReading:
     status: SessionStatus
     agenda_url: str | None = field(default=None, repr=False)
     dates: tuple[str, ...] = ()
+    reason: str = ""
 
 
 def application_id(config: Config) -> str:
@@ -220,7 +221,6 @@ def continue_agenda(page, config: Config, journal, stage_id: str) -> SessionRead
     url = urljoin(MEC_INBOX, f"/etapas/ejecutar/{stage_id}")
     action = urljoin(MEC_INBOX, f"/etapas/ejecutar_form/{stage_id}/0")
     unknown = SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
-    uncertain = SessionReading(SessionStatus.RECONCILE)
     if stage_id != application_id(config):
         return unknown
     try:
@@ -244,29 +244,34 @@ def continue_agenda(page, config: Config, journal, stage_id: str) -> SessionRead
     # A lost response may be a receipt. Never replay the POST after a restart.
     with journal:
         journal.execute("INSERT INTO pending_agenda VALUES (?)", (stage_id,))
+    phase = "CLICK"
     try:
-        button.click(timeout=15_000)
-        page.locator('input[name^="recurso_"]:visible, p.dialogo.validacion-success:visible').first.wait_for(
-            timeout=20_000,
-        )
+        # The portal redirects asynchronously. Wait for the destination, not load on an intermediate page.
+        button.click(timeout=15_000, no_wait_after=True)
+        phase = "DESTINATION"
+        page.locator(
+            'input[name^="recurso_"]:visible, p.dialogo.validacion-success:visible, '
+            'p.dialogo.validacion-error:visible'
+        ).first.wait_for(timeout=45_000)
+        phase = "VERIFY"
         if page.url == url + "/1":
             receipt = read_receipt(page, url + "/1")
             if not receipt:
-                return uncertain
+                return SessionReading(SessionStatus.RECONCILE, reason="RECEIPT_UNVERIFIED")
             record(journal, stage_id, "confirmed", *receipt)
-            result = SessionReading(SessionStatus.PENDING_PAYMENT)
         elif page.url == url and page.locator('input[name^="recurso_"]:visible').count():
             if normalize_label(page.locator("h1:visible").inner_text(timeout=3_000)) != PROCEDURE:
-                return uncertain
-            result = None
+                return SessionReading(SessionStatus.RECONCILE, reason="PROCEDURE_UNVERIFIED")
+            receipt = None
         else:
-            return uncertain
-    except Error:
-        return uncertain
+            reason = "FORM_ERROR" if page.locator("p.dialogo.validacion-error:visible").count() else "UNEXPECTED_PAGE"
+            return SessionReading(SessionStatus.RECONCILE, reason=reason)
+    except Error as error:
+        return SessionReading(SessionStatus.RECONCILE, reason=f"{phase}_{type(error).__name__}")
     with journal:
         journal.execute("DELETE FROM pending_agenda WHERE application = ?", (stage_id,))
-    if result:
-        return result
+    if receipt:
+        return SessionReading(SessionStatus.PENDING_PAYMENT)
     try:
         dates = personal_dates(page, url, config.calendar.office_id)
     except (Error, ValueError):
@@ -295,7 +300,7 @@ def inspect_page(config: Config, journal, stage_id: str, get_page, open_page: bo
             "SELECT 1 FROM pending_agenda WHERE application = ? UNION ALL "
             "SELECT 1 FROM booking_attempt WHERE application = ? AND status = 'intent'", (stage_id, stage_id),
         ).fetchone():
-            return SessionReading(SessionStatus.RECONCILE)
+            return SessionReading(SessionStatus.RECONCILE, reason="PREVIOUS_SUBMISSION")
         reading = open_agenda(page, config, stage_id)
         if reading.status == SessionStatus.AGENDA_FILLED:
             return continue_agenda(page, config, journal, stage_id)
