@@ -338,15 +338,17 @@ def test_calendar_agent_on_existing_tab(page, profile, monkeypatch, scenario, ex
             return route.fulfill(content_type="text/html", body=f"<script>location.replace('{url}/1')</script>")
         return route.fulfill(content_type="text/html; charset=utf-8", body=receipt if posts else body)
 
-    def choose(_, state, actions):
+    def choose(_, state):
         assert "private-fixture" not in str(state)
-        if "select_day" in actions:
-            return "select_day", actions["select_day"][0]
-        if "select_time" in actions:
-            return "select_time", actions["select_time"][0 if scenario == "later" else -1]
-        if "confirm_booking" in actions:
-            return "confirm_booking", None
-        return "stop", None
+        turn = len(state["history"])
+        if turn == 0:
+            return "page.get_by_text('15', exact=True).click()"
+        if turn == 1:
+            if scenario == "unknown":
+                return "STOP"
+            label = "11:30" if scenario == "later" else "10:15"
+            return f"page.get_by_role('button', name='{label}', exact=True).click()"
+        return "BOOK 2030-01-15 " + ("11:30" if scenario == "later" else "10:15")
 
     monkeypatch.setattr(agent.ai, "decide", choose)
     page.route("**/*", route_request)
@@ -387,3 +389,22 @@ def test_final_booking_can_recover_receipt_without_post(page, profile, monkeypat
         reading = session.check_booking(page, config, db, APPLICATION)
         assert reading.status == "PENDING_PAYMENT"
         assert db.execute("SELECT status FROM booking_attempt").fetchall() == [("confirmed",)]
+
+
+def test_playwright_expressions_on_unfamiliar_markup(page):
+    from registro_civil_watch import playwright_tool as tool
+    page.set_content("""<main><nav>private-fixture</nav><input type=hidden value=private-fixture>
+        <article><button onclick="this.innerText='11:40'">Morning</button></article></main>""")
+    with tool.workspace(page) as mirror:
+        mirror.set_content(page.evaluate(tool.SNAPSHOT))
+        assert "private-fixture" not in mirror.content()
+        assert tool.execute(page, mirror, "page.locator('article').first.inner_text()")["result"] == '"Morning"'
+        assert tool.execute(page, mirror, "page.evaluate('() => document.querySelectorAll(\\'button\\').length')")["result"] == '1'
+        assert tool.execute(page, mirror, "page.screenshot()")["image"].startswith("data:image/jpeg;base64,")
+        tool.execute(page, mirror, "page.locator('article').get_by_text('Morning').click()")
+        assert page.locator('button').inner_text() == "11:40"
+        for bad in ("page.context.cookies()", "page.__class__", "page.screenshot(path='x')",
+                    "page.set_input_files('input', '.env')", "page.route('**/*', None)",
+                    "page.locator('body').click(timeout=__import__('os'))", "page.goto('https://example.org')"):
+            with pytest.raises(tool.InvalidExpression):
+                tool.execute(page, mirror, bad)

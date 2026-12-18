@@ -96,23 +96,21 @@ def test_timeouts_are_bounded(api):
 
 
 @pytest.mark.parametrize("name,arguments,valid", [
-    ("select_day", {"option": 1}, True),
-    ("select_day", {"option": 0}, False),
-    ("select_day", {"option": True}, False),
-    ("select_day", {"option": 1, "selector": "button"}, False),
-    ("confirm_booking", {}, False),
-    ("navigate", {"url": "invalid"}, False),
+    ("playwright", {"expression": 'page.locator("article").first.inner_text()'}, True),
+    ("playwright", {"expression": 'page.title()', "extra": True}, False),
+    ("playwright", {"expression": 'import os'}, False),
+    ("select_day", {"option": 1}, False),
 ])
-def test_only_offered_tools(api, name, arguments, valid):
+def test_single_playwright_tool(api, name, arguments, valid):
     config, send = api
     payload = {"status": "completed", "output": [{"type": "function_call", "name": name,
                                                  "arguments": json.dumps(arguments)}]}
     send.side_effect = lambda *_a, **_kw: BytesIO(json.dumps(payload).encode())
-    actions = {"select_day": [1], "stop": []}
     if valid:
-        assert ai.decide(config, {}, actions) == ("select_day", 1)
+        assert ai.decide(config, {}) == arguments["expression"]
         body = json.loads(send.call_args.args[0].data)
         assert body["parallel_tool_calls"] is False and body["store"] is False
+        assert [tool["name"] for tool in body["tools"]] == ["playwright"]
     else:
         with pytest.raises(ai.InvalidAnswer):
-            ai.decide(config, {}, actions)
+            ai.decide(config, {})
