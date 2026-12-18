@@ -22,6 +22,7 @@ def test_clean_browser_per_launch_one_page_across_polls(tmp_path, monkeypatch):
     monkeypatch.delenv("MEC_APPLICATION_ID", raising=False)
     env = tmp_path / ".env"
     env.write_text("MEC_APPLICATION_ID=250001\n")
+    env.chmod(0o600)
     pages, closed, checks = [], [], []
 
     @contextmanager
@@ -71,6 +72,7 @@ def test_browser_command_is_opt_in(capsys):
 def test_invalid_application_stops_before_launch(tmp_path, monkeypatch, content):
     monkeypatch.delenv("MEC_APPLICATION_ID", raising=False)
     (tmp_path / ".env").write_text(content)
+    (tmp_path / ".env").chmod(0o600)
     assert cli.main(["session-check", str(enabled(tmp_path))]) == 2
 
 

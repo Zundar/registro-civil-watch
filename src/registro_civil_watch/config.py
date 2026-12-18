@@ -1,6 +1,8 @@
 """Load the public v4 configuration without logging supplied values."""
 
+import os
 from pathlib import Path
+import stat
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -12,6 +14,7 @@ from pydantic import (
     BeforeValidator,
     Field,
     PositiveInt,
+    PrivateAttr,
     StringConstraints,
     ValidationError,
     model_validator,
@@ -91,10 +94,14 @@ class Booking(Section):
 class Session(Section):
     enabled: bool = False
     auto_login: bool = False
+    document_country: Annotated[str, Field(pattern="^[a-z]{2}$")] | None = None
+    document_type: NonEmptyString = "Pasaporte"
     profile_path: ConfigPath = Path("data/chrome")
 
     @model_validator(mode="after")
     def validate_login(self):
+        if self.auto_login and self.document_country in (None, "uy"):
+            raise ValueError("Set a foreign document_country for automatic login")
         if self.auto_login and not self.enabled:
             raise ValueError("Automatic login requires an enabled session")
         return self
@@ -132,6 +139,12 @@ class Recovery(Section):
 
 
 class Config(Section):
+    _env: dict[str, str] = PrivateAttr(default_factory=dict)
+
+    def env(self, key: str) -> str:
+        return os.environ.get(key, self._env.get(key, ""))
+
+
     version: Annotated[int, Field(ge=4, le=4)]
     timezone: Literal["America/Montevideo"] = "America/Montevideo"
     schedule: Schedule = Field(default_factory=Schedule)
@@ -142,6 +155,35 @@ class Config(Section):
     state: State = Field(default_factory=State)
     notifications: Notifications = Field(default_factory=Notifications)
     recovery: Recovery = Field(default_factory=Recovery)
+
+
+def read_env(path: Path) -> dict[str, str]:
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+                raise ConfigError("Expected a small regular .env file.")
+            if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+                raise ConfigError("Use a private .env owned by the watcher user (0600).")
+            lines = stream.read(65537).decode("utf-8").splitlines()
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError):
+        raise ConfigError("Cannot read .env.") from None
+
+    return parse_env(lines)
+
+
+def parse_env(lines: list[str]) -> dict[str, str]:
+    values = {}
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        name, sep, value = line.partition("=")
+        if not sep or not name.isidentifier() or name in values:
+            raise ConfigError("Expected unique KEY=value lines in .env.")
+        values[name] = value
+    return values
 
 
 def read_yaml(path: Path) -> object:
@@ -174,6 +216,7 @@ def load_config(path: Path) -> Config:
         raise ConfigError(validation_message(error)) from None
 
     directory = path.absolute().parent
+    config._env = read_env(directory / ".env")
     config.state.database = directory / config.state.database
     config.state.coordination_directory = directory / config.state.coordination_directory
     config.session.profile_path = directory / config.session.profile_path

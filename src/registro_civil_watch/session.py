@@ -3,8 +3,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-import os
-from pathlib import Path
 import re
 import unicodedata
 from urllib.parse import urljoin, urlsplit
@@ -39,16 +37,8 @@ class SessionReading:
     agenda_url: str | None = field(default=None, repr=False)
 
 
-def application_id(env_file: Path) -> str:
-    value = os.environ.get("MEC_APPLICATION_ID")
-    if value is None:
-        try:
-            lines = env_file.read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeError):
-            raise ConfigError("Set MEC_APPLICATION_ID in the environment or .env beside the YAML.") from None
-        values = [line.strip().split("=", 1)[1] for line in lines if line.strip().startswith("MEC_APPLICATION_ID=")]
-        if len(values) == 1:
-            value = values[0]
+def application_id(config: Config) -> str:
+    value = config.env("MEC_APPLICATION_ID")
     if not value or not re.fullmatch(r"[0-9]{1,24}", value):
         raise ConfigError("MEC_APPLICATION_ID must contain one numeric stage identifier.")
     return value
@@ -121,7 +111,7 @@ def read_inbox(page, config: Config, stage_id: str | None) -> SessionReading:
         response = page.goto(MEC_INBOX, wait_until="domcontentloaded", timeout=15_000)
         status = classify_inbox(page.url, response.status if response else None)
         if status == SessionStatus.LOGIN_REQUIRED and config.session.auto_login:
-            if not sign_in(page, MEC_INBOX):
+            if not sign_in(page, MEC_INBOX, config):
                 return SessionReading(SessionStatus.LOGIN_REQUIRED)
             status = SessionStatus.INBOX_UNVERIFIED
         if status == SessionStatus.INBOX_UNVERIFIED:

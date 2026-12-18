@@ -28,7 +28,7 @@ sqlite3 data/state.sqlite3 "SELECT datetime(observed_at, 'unixepoch') AS observe
 
 ## Telegram alerts
 
-Set `notifications.channels` to `[console, telegram]` or `[telegram]` in your private YAML. Export `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, plus `TELEGRAM_MESSAGE_THREAD_ID` for a forum topic. Telegram credentials must be exported. Only the application ID is read from `.env`. For Compose, mount your private YAML and pass these variables into the container.
+Set `notifications.channels` to `[console, telegram]` or `[telegram]` in your private YAML. Export `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, plus `TELEGRAM_MESSAGE_THREAD_ID` for a forum topic. You may also set these values in the private `.env` beside the YAML. For Compose, mount your private YAML and pass these variables into the container.
 
 `run` sends new slots in Montevideo time with a link to the MEC inbox. The first snapshot, a transition from empty to open, and additions to an open calendar use `notify_on_first_open`, `notify_on_reopen`, and `notify_on_new_slots` respectively. Failed deliveries retry on the next verified poll while the slots remain available. A lost acknowledgement can cause a duplicate. `check-once` updates the snapshot and queues eligible changes for `run` without sending messages.
 
@@ -80,6 +80,8 @@ Use this section in your private configuration. Remove the legacy `connection` a
 session:
   enabled: true
   auto_login: true
+  document_country: ar
+  document_type: Pasaporte
   profile_path: ./data/chrome
 ```
 
@@ -89,13 +91,9 @@ Each session command starts a fresh sandboxed Chromium on demand and closes it o
 
 ### Optional foreign-document login
 
-For Usuario Gub.uy with a foreign document, set `session.auto_login: true` in the private YAML for an enabled session. This is off by default. Run the following as the same Linux user that runs the watcher.
+Set `session.document_country` to the foreign issuing country's two-letter lowercase code and `session.document_type` to the exact Spanish option. Automatic login is off by default.
 
-```sh
-registro-civil-watch login-save config.yaml
-```
-
-Enter the two-letter country code, the exact Spanish document type (default `Pasaporte`), document number and password. Both number and password are hidden during entry. Saving again replaces the single login for this OS user. The file `~/.config/registro-civil-watch/login.json` is **plaintext** with mode `0600` in a private directory. Keep it out of backups and never enable browser tracing or verbose Playwright logging with real credentials. Delete the file and disable `auto_login` to remove access to saved credentials.
+Put the document number in `MEC_USERNAME`, the password in `MEC_PASSWORD`, and the selected stage in `MEC_APPLICATION_ID` in a private `.env` beside the YAML. Use mode `0600` and the account running the watcher. Exported values take precedence. Each line uses literal `KEY=value` syntax without quoting, shell expansion or inline comments. Never source the file in a shell. Keep this plaintext file out of Git, backups, logs and browser traces. Older installations should transfer the login values from their previous private file and remove that file after verifying access.
 
 On redirect to the ID Uruguay login page, the watcher selects Usuario Gub.uy and the foreign-document flow. It verifies the application again on return to MEC. Failed sign-in or a second factor leaves `LOGIN_REQUIRED`. The running watcher allows one attempt until Agenda is verified again. Restarting or running a one-shot command permits another attempt. Confirmed reservations still take precedence over sign-in.
 

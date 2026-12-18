@@ -63,13 +63,15 @@ def test_missing_wrong_or_ambiguous_application_cannot_be_opened(rows):
 
 
 def test_application_id_comes_from_env_and_is_not_echoed(monkeypatch, capsys, tmp_path):
+    from registro_civil_watch.config import load_config
+    config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
     monkeypatch.setenv("MEC_APPLICATION_ID", "250001")
-    assert application_id(tmp_path / ".env") == "250001"
+    assert application_id(config) == "250001"
     assert capsys.readouterr().out == ""
     monkeypatch.setenv("MEC_APPLICATION_ID", "a mock invalid input")
     from registro_civil_watch.config import ConfigError
     with pytest.raises(ConfigError, match="MEC_APPLICATION_ID") as error:
-        application_id(tmp_path / ".env")
+        application_id(config)
     assert "mock invalid" not in str(error.value)
 
 
@@ -103,7 +105,7 @@ def test_periodic_session_checks_are_independent(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:fake")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
-    monkeypatch.setattr(cli.telegram, "send", lambda text: messages.append(text) or True)
+    monkeypatch.setattr(cli.telegram, "send", lambda config, text: messages.append(text) or True)
     monkeypatch.setattr(cli, "inspect_session", lambda *_a, **_kw: SessionReading(SessionStatus(next(outcomes))))
     monkeypatch.setattr(cli, "calendar_reader", lambda *_: pytest.fail("unexpected calendar check"))
     monkeypatch.setattr(cli, "sleep", sleep)

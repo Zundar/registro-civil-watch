@@ -14,6 +14,8 @@ booking:
   auto_payment: false
 session:
   auto_login: false
+  document_country: null
+  document_type: Pasaporte
   enabled: false
 http:
   timeout_seconds: 15

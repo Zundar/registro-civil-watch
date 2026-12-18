@@ -47,7 +47,7 @@ def run_calendar(config: Config, once: bool) -> int:
             if alerts and not once and reading.status != UNKNOWN:
                 while rows := store.pending_slots():
                     times = "\n".join(datetime.fromisoformat(slot).strftime("%d.%m.%Y %H:%M") for _, slot in rows)
-                    if not telegram.send(f"Registro Civil — новые окна (Монтевидео)\n{times}\n{config.calendar.booking_url}"):
+                    if not telegram.send(config, f"Registro Civil — новые окна (Монтевидео)\n{times}\n{config.calendar.booking_url}"):
                         break
                     store.mark_sent(rows)
             last_status = reading.status
@@ -95,10 +95,10 @@ def report_login(config: Config, status: SessionStatus, notified: bool) -> bool:
     if "telegram" not in config.notifications.channels:
         return False
     if status == SessionStatus.LOGIN_REQUIRED and not notified:
-        return telegram.send("Registro Civil — требуется вход в MEC.")
+        return telegram.send(config, "Registro Civil — требуется вход в MEC.")
     if status == SessionStatus.AGENDA_READY and notified:
         if config.notifications.notify_on_recovery:
-            telegram.send("Registro Civil — доступ к Agenda восстановлен.")
+            telegram.send(config, "Registro Civil — доступ к Agenda восстановлен.")
         return False
     return notified
 
@@ -111,7 +111,6 @@ def main(argv: list[str] | None = None) -> int:
         ("check-once", "read the public calendar once"),
         ("run", "watch the public calendar continuously"),
         ("browser-check", "check JavaScript in the dedicated browser"),
-        ("login-save", "save private Usuario Gub.uy credentials for this OS user"),
         ("session-check", "read the existing MEC stage once"),
         ("session-open", "verify and open the existing MEC Agenda stage once"),
         ("session-watch", "check the MEC inbox periodically while idle"),
@@ -133,18 +132,16 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def dispatch(args, config: Config) -> int:
-    if args.command == "login-save":
-        login.save_credentials()
-        print("Private login saved.")
-        return 0
+    if config.session.auto_login and (args.command.startswith("session-") or args.command == "check-config"):
+        login.credentials(config)
     if args.command in {"run", "session-watch", "check-config"} and "telegram" in config.notifications.channels:
-        telegram.validate_settings()
+        telegram.validate_settings(config)
     if args.command == "browser-check":
         return browser_check(config.session)
     if args.command.startswith("session-"):
         if not config.session.enabled:
             raise ConfigError("Enable session.enabled to use browser commands.")
-        stage_id = application_id(args.config.with_name(".env"))
+        stage_id = application_id(config)
         return run_session(config, stage_id, once=args.command == "session-check",
                            open_agenda=args.command == "session-open")
     if args.command != "check-config":
