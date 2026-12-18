@@ -83,6 +83,16 @@ Use the dedicated external Chrome configuration above and set `MEC_APPLICATION_I
 
 When the selected stage is verified after handoff, the session command rechecks the public calendar. If the shared queue is busy or its response is uncertain, the next session poll retries. A verified public reading taken after recovery also satisfies the check.
 
+## Secret checks
+
+Install Gitleaks 8.30.1 and enable the staged-file check once per clone. If a pre-commit hook already exists, merge the check into it.
+
+```sh
+install -m 755 .githooks/pre-commit "$(git rev-parse --git-path hooks)/pre-commit"
+```
+
+CI scans incoming commits before running tests and Docker checks. Keep real credentials and private state out of Git even when the scanner reports no findings.
+
 ## Test
 
 ```sh
