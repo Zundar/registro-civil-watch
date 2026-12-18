@@ -156,7 +156,7 @@ def open_agenda(page, config: Config, stage_id: str | None) -> SessionReading:
             value = answer_arithmetic(question)
             if value is not None:
                 answer = str(value)
-            elif config.session.openai_model:
+            elif config.session.openai_model and config.env("OPENAI_API_KEY").strip():
                 if page.url.rstrip("/") != reading.agenda_url:
                     return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
                 try:

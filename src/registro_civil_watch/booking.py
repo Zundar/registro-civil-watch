@@ -36,15 +36,18 @@ class AgendaReading:
 
 
 ARITHMETIC = re.compile(r"(\d{1,6})\s*([+\-*x×/÷])\s*(\d{1,6})\s*=?", re.IGNORECASE)
-
-
+NEIGHBOR = re.compile(
+    r"¿?cu[aá]l es el n[uú]mero que viene (antes|despu[eé]s) del ([0-9]{1,6})[?]?", re.I,
+)
 SPANISH = re.compile(r"¿?cu[aá]nto es ([0-9]{1,6}) (más|mas|menos|por|dividido entre) ([0-9]{1,6})[?]?", re.I)
 OPERATORS = {"más": "+", "mas": "+", "menos": "-", "por": "*", "dividido entre": "/"}
 
 
 def answer_arithmetic(question: str) -> int | None:
-    """Answer one unambiguous two-operand integer question, or return None."""
+    """Answer a supported integer question, or return None."""
     question = " ".join(question.split())
+    if neighbor := NEIGHBOR.fullmatch(question):
+        return int(neighbor[2]) + (-1 if neighbor[1].lower() == "antes" else 1)
     if words := SPANISH.fullmatch(question):
         question = words[1] + OPERATORS[words[2].lower()] + words[3]
     match = ARITHMETIC.fullmatch(question)

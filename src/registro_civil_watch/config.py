@@ -94,7 +94,7 @@ class Booking(Section):
 class Session(Section):
     enabled: bool = False
     auto_login: bool = False
-    openai_model: NonEmptyString | None = None
+    openai_model: NonEmptyString | None = "gpt-4.1-mini"
     document_country: Annotated[str, Field(pattern="^[a-z]{2}$")] | None = None
     document_type: NonEmptyString = "Pasaporte"
     profile_path: ConfigPath = Path("data/chrome")

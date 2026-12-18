@@ -13,7 +13,7 @@ booking:
   mode: notify_only
   auto_payment: false
 session:
-  openai_model: null  # Set to gpt-4.1-mini to enable OpenAI
+  openai_model: gpt-4.1-mini  # Requires OPENAI_API_KEY. Set null for local answers only.
   auto_login: false
   document_country: null
   document_type: Pasaporte

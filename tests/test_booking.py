@@ -120,6 +120,8 @@ def test_notify_only_reports_availability_without_submitting(profile):
 
 
 @pytest.mark.parametrize(("question", "answer"), [
+    ("¿Cuál es el número que viene antes del 1?", 0),
+    ("¿Cuál es el número que viene después del 14?", 15),
     ("7 + 5", 12), ("9-4", 5), ("6 × 7", 42), ("8 x 3", 24), ("20 / 4", 5),
 ])
 def test_familiar_arithmetic_question_is_answered_locally(question, answer):

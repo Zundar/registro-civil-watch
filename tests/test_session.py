@@ -206,6 +206,9 @@ def test_open_agenda_navigates_only_after_the_configured_application_is_verified
     ("¿Cuánto es 9 dividido entre 3?", True, "3", SessionStatus.AGENDA_FILLED),
     ("¿Cuánto es 9 menos 9?", False, "0", SessionStatus.AGENDA_FILLED),
     ("Unknown", False, None, SessionStatus.QUESTION_UNRESOLVED),
+    ("No key", True, None, SessionStatus.QUESTION_UNRESOLVED),
+    ("Blank key", True, None, SessionStatus.QUESTION_UNRESOLVED),
+    ("¿Cuál es el número que viene antes del 1?", True, "0", SessionStatus.AGENDA_FILLED),
     ("¿Cuántas patas tiene un perro?", True, "4", SessionStatus.AGENDA_FILLED),
     ("Ambiguous", True, None, SessionStatus.QUESTION_UNRESOLVED),
     ("Changed", True, None, SessionStatus.QUESTION_UNRESOLVED),
@@ -221,7 +224,10 @@ def test_agenda_answers(monkeypatch, tmp_path, question, allowed, answer, status
 
     config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
     config.session.profile_path = tmp_path / "chrome"
-    config.session.openai_model = "test-model" if allowed else None
+    assert config.session.openai_model == "gpt-4.1-mini"
+    if not allowed:
+        config.session.openai_model = None
+    monkeypatch.setenv("OPENAI_API_KEY", {"No key": "", "Blank key": "  "}.get(question, "test"))
     page = Mock()
     def goto(url, **kwargs):
         page.url = url
@@ -239,7 +245,7 @@ def test_agenda_answers(monkeypatch, tmp_path, question, allowed, answer, status
     monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(Error=RuntimeError))
     monkeypatch.setattr(ai, "ask", ask)
     assert open_agenda(page, config, "250001").status == status
-    if allowed and not question.startswith("¿Cuánto es"):
+    if question in {"¿Cuántas patas tiene un perro?", "Ambiguous", "Changed", "Failure"}:
         ask.assert_called_once_with(question, config)
     else:
         ask.assert_not_called()
