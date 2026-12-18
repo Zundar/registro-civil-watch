@@ -12,7 +12,7 @@ from bs4 import BeautifulSoup
 
 from . import ai
 from .login import sign_in
-from .agenda import labels_path, question_labels, write_labels
+from .agenda import labels_path, personal_dates, question_labels, write_labels
 from .booking import answer_arithmetic, booking_journal, record
 from .browser import ProfileBusy, profile_control
 from .config import Config, ConfigError
@@ -31,6 +31,9 @@ class SessionStatus(StrEnum):
     PENDING_PAYMENT = "PENDING_PAYMENT"
     AGENDA_READY = "AGENDA_READY"
     AGENDA_FILLED = "AGENDA_FILLED"
+    CALENDAR_EMPTY = "CALENDAR_EMPTY"
+    CALENDAR_DATES = "CALENDAR_DATES"
+    RECONCILE = "RECONCILE"
     QUESTION_UNRESOLVED = "QUESTION_UNRESOLVED"
     AI_UNAVAILABLE = "AI_UNAVAILABLE"
 
@@ -39,6 +42,7 @@ class SessionStatus(StrEnum):
 class SessionReading:
     status: SessionStatus
     agenda_url: str | None = field(default=None, repr=False)
+    dates: tuple[str, ...] = ()
 
 
 def application_id(config: Config) -> str:
@@ -209,6 +213,69 @@ def read_receipt(page, url: str) -> tuple[datetime, str] | None:
     return slot.replace(tzinfo=ZoneInfo("America/Montevideo")), references[0]
 
 
+def continue_agenda(page, config: Config, journal, stage_id: str) -> SessionReading:
+    """Submit only the question step. Never click the calendar's Siguiente."""
+    from playwright.sync_api import Error
+
+    url = urljoin(MEC_INBOX, f"/etapas/ejecutar/{stage_id}")
+    action = urljoin(MEC_INBOX, f"/etapas/ejecutar_form/{stage_id}/0")
+    unknown = SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
+    uncertain = SessionReading(SessionStatus.RECONCILE)
+    if stage_id != application_id(config):
+        return unknown
+    try:
+        button = page.locator("#btn_siguiente_ciudadano:visible").element_handle(timeout=3_000)
+        if not button or not button.evaluate("""(button, [url, action]) => {
+            const form = button.form;
+            return location.href === url && form && form.method === 'post' && form.action === action
+                && !button.hasAttribute('formaction') && !button.hasAttribute('formmethod')
+                && button.innerText.trim() === 'Siguiente'
+                && form.querySelector('input[name=pregunta]')?.value.trim()
+                && form.querySelector('[name=cantidad_de_partidas_a_registrar]')?.value === '1'
+                && form.querySelector('[name=terminos_de_la_clausula]:checked')?.value === 'acepto'
+                && !document.querySelector('input[name^=recurso_], #datepickerinline');
+        }""", [url, action]):
+            return unknown
+        if normalize_label(page.locator("h1:visible").inner_text(timeout=3_000)) != PROCEDURE:
+            return unknown
+    except Error:
+        return unknown
+
+    # A lost response may be a receipt. Never replay the POST after a restart.
+    with journal:
+        journal.execute("INSERT INTO pending_agenda VALUES (?)", (stage_id,))
+    try:
+        button.click(timeout=15_000)
+        page.locator('input[name^="recurso_"]:visible, p.dialogo.validacion-success:visible').first.wait_for(
+            timeout=20_000,
+        )
+        if page.url == url + "/1":
+            receipt = read_receipt(page, url + "/1")
+            if not receipt:
+                return uncertain
+            record(journal, stage_id, "confirmed", *receipt)
+            result = SessionReading(SessionStatus.PENDING_PAYMENT)
+        elif page.url == url and page.locator('input[name^="recurso_"]:visible').count():
+            if normalize_label(page.locator("h1:visible").inner_text(timeout=3_000)) != PROCEDURE:
+                return uncertain
+            result = None
+        else:
+            return uncertain
+    except Error:
+        return uncertain
+    with journal:
+        journal.execute("DELETE FROM pending_agenda WHERE application = ?", (stage_id,))
+    if result:
+        return result
+    try:
+        dates = personal_dates(page, url, config.calendar.office_id)
+    except (Error, ValueError):
+        dates = None
+    if dates is None:
+        return SessionReading(SessionStatus.UNAVAILABLE)
+    return SessionReading(SessionStatus.CALENDAR_DATES if dates else SessionStatus.CALENDAR_EMPTY, dates=dates)
+
+
 def inspect_page(config: Config, journal, stage_id: str, get_page, open_page: bool) -> SessionReading:
     if journal.execute(
         "SELECT 1 FROM booking_attempt WHERE application = ? AND status = 'confirmed'", (stage_id,),
@@ -223,7 +290,16 @@ def inspect_page(config: Config, journal, stage_id: str, get_page, open_page: bo
         record(journal, stage_id, "confirmed", *receipt)
         return SessionReading(SessionStatus.PENDING_PAYMENT)
     if open_page:
-        return open_agenda(page, config, stage_id)
+        journal.execute("CREATE TABLE IF NOT EXISTS pending_agenda (application TEXT PRIMARY KEY)")
+        if journal.execute(
+            "SELECT 1 FROM pending_agenda WHERE application = ? UNION ALL "
+            "SELECT 1 FROM booking_attempt WHERE application = ? AND status = 'intent'", (stage_id, stage_id),
+        ).fetchone():
+            return SessionReading(SessionStatus.RECONCILE)
+        reading = open_agenda(page, config, stage_id)
+        if reading.status == SessionStatus.AGENDA_FILLED:
+            return continue_agenda(page, config, journal, stage_id)
+        return reading
     return read_inbox(page, config, stage_id)
 
 

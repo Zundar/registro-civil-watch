@@ -109,7 +109,9 @@ Put a single `MEC_APPLICATION_ID=123456` line with the numeric stage ID in `.env
 
 - `session-check config.yaml` checks the exact application in the MEC inbox.
 - `session-watch config.yaml` checks every 600 seconds by default. If login is required it waits an hour. Telegram can report login expiry and recovery.
-- `session-open config.yaml` also opens the verified Agenda stage once and fills empty question fields before closing. It returns `AGENDA_FILLED` on success. Unrecognized questions (`QUESTION_UNRESOLVED`) and model failures (`AI_UNAVAILABLE`) return a nonzero exit code. The local `.agenda.txt` snapshot beside the profile contains questions and any filled answers. It does not submit the form.
+- `session-open config.yaml` submits the verified question form once using **Siguiente**. Run it only when you intend to advance that application. The command requires one certificate and previously accepted terms. It selects the configured office, reads the personal calendar and stops before selecting a date, booking a slot or paying. This command can change server state even in `notify_only` mode.
+
+`CALENDAR_EMPTY` means the office returned an empty availability list. `CALENDAR_DATES` prints the calendar dates in ascending order (YYYY-MM-DD). Times are not checked at this stage. A missing or inconsistent calendar returns `UNAVAILABLE`. A verified receipt returns `PENDING_PAYMENT`. If the outcome of the form submission is unclear, `RECONCILE` blocks repeat submissions for that application across restarts. Check the MEC application and receipt before resolving a pending submission. The local `.agenda.txt` snapshot beside the profile contains questions and any filled answers.
 
 The public calendar runs independently with `run`.
 

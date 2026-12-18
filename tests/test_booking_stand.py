@@ -223,3 +223,69 @@ def test_open_delayed_agenda_in_chromium(page, tmp_path, monkeypatch):
     """))
     assert session.open_agenda(page, config, APPLICATION).status == session.SessionStatus.QUESTION_UNRESOLVED
     assert page.locator("input").input_value() == "42"
+
+
+@pytest.mark.parametrize(("scenario", "expected"), [
+    ("empty", "CALENDAR_EMPTY"), ("dates", "CALENDAR_DATES"), ("broken", "UNAVAILABLE"),
+    ("wrong_action", "APPLICATION_UNVERIFIED"), ("lost", "RECONCILE"), ("receipt", "PENDING_PAYMENT"),
+])
+def test_personal_calendar_once(page, profile, monkeypatch, scenario, expected):
+    from pathlib import Path
+    from registro_civil_watch import session
+    from registro_civil_watch.config import load_config
+
+    config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
+    config.session = profile
+    monkeypatch.setenv("MEC_APPLICATION_ID", APPLICATION)
+    monkeypatch.setattr(session, "MEC_INBOX", "https://mec.invalid/etapas/inbox")
+    url = session.MEC_INBOX.replace("inbox", f"ejecutar/{APPLICATION}")
+    action = url.replace("/ejecutar/", "/ejecutar_form/") + "/0"
+    heading = f"<h1>{session.PROCEDURE}</h1>"
+    form = heading + f"""
+    <form method="post" action="{action if scenario != 'wrong_action' else action[:-1]+'1'}">
+      <input name="cantidad_de_partidas_a_registrar" value="1">
+      <input type="radio" checked name="terminos_de_la_clausula" value="acepto">
+      <label for="42" id="lblpreg_42">4 - 4</label><input name="pregunta" id="42">
+      <button id="btn_siguiente_ciudadano">Siguiente</button>
+    </form>"""
+    office = heading + """
+    <input type="radio" name="recurso_1" value="213" onchange="loadDates()">
+    <input type="radio" checked id="filto_cualquiera">
+    <input type="hidden" id="fechas_disponibles">
+    <div id="datepickerinline"></div>
+    <form method="post" action="/unexpected"><button id="btn_siguiente_ciudadano">Siguiente</button></form>
+    <script>
+    async function loadDates() {
+      const data = await (await fetch('/etapas/agenda_sae_api_disponibilidades')).json();
+      fechas_disponibles.value = JSON.stringify(data.disponibilidades);
+      datepickerinline.innerHTML = '<table class="ui-datepicker-calendar"><tr><td>1</td></tr></table>';
+    }
+    </script>"""
+    receipt = heading + """<div><p class="dialogo validacion-success">Reserva exitosa y PENDIENTE DE PAGO 15/01/2030 | 10:15 hs.</p>
+    <p>Serie y número: ABC-1</p></div>"""
+    posts = []
+
+    def route_request(route):
+        request = route.request
+        if request.method == "POST":
+            posts.append(request.url)
+            assert request.url == action and "pregunta=0" in request.post_data
+            if scenario == "lost":
+                return route.abort()
+            target = url + ("/1" if scenario == "receipt" else "")
+            return route.fulfill(content_type="text/html", body=f"<script>location.replace('{target}')</script>")
+        if request.url.endswith("/agenda_sae_api_disponibilidades"):
+            days = ["10/02/2030", "31/01/2030"] if scenario == "dates" else []
+            return route.fulfill(json={} if scenario == "broken" else {"disponibilidades": days})
+        body = form if not posts else receipt if scenario == "receipt" else office
+        return route.fulfill(content_type="text/html; charset=utf-8", body=body)
+
+    page.route("**/*", route_request)
+    monkeypatch.setattr(session, "read_inbox", lambda *_: session.SessionReading(session.SessionStatus.AGENDA_READY, url))
+    reading = session.inspect_session(config, APPLICATION, lambda: page, open_page=True)
+    assert reading.status == expected
+    if scenario == "dates":
+        assert reading.dates == ("2030-01-31", "2030-02-10")
+    if scenario in {"lost", "receipt"}:
+        assert session.inspect_session(config, APPLICATION, lambda: page, open_page=True).status == expected
+    assert posts == ([] if scenario == "wrong_action" else [action])

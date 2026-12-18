@@ -73,7 +73,8 @@ def poll_session(config: Config, stage_id: str, get_page, once: bool, open_agend
     login_notified = False
     active = config.model_copy(deep=True)
     while True:
-        status = inspect_session(active, stage_id, get_page, open_page=open_agenda).status
+        reading = inspect_session(active, stage_id, get_page, open_page=open_agenda)
+        status = reading.status
         if status == SessionStatus.LOGIN_REQUIRED:
             active.session.auto_login = False
         elif status == SessionStatus.AGENDA_READY:
@@ -82,8 +83,8 @@ def poll_session(config: Config, stage_id: str, get_page, once: bool, open_agend
             print(status, flush=True)
             return 0
         if once:
-            print(status, flush=True)
-            return int(status not in {SessionStatus.AGENDA_READY, SessionStatus.AGENDA_FILLED})
+            print(status, *reading.dates, flush=True)
+            return int(status not in {SessionStatus.AGENDA_READY, SessionStatus.CALENDAR_DATES, SessionStatus.CALENDAR_EMPTY})
         if status != previous and "console" in config.notifications.channels:
             print(status, flush=True)
         login_notified = report_login(config, status, login_notified)
@@ -112,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         ("run", "watch the public calendar continuously"),
         ("browser-check", "check JavaScript in the dedicated browser"),
         ("session-check", "read the existing MEC stage once"),
-        ("session-open", "verify and open the existing MEC Agenda stage once"),
+        ("session-open", "submit the verified question step once and read personal calendar dates"),
         ("session-watch", "check the MEC inbox periodically while idle"),
     ):
         commands.add_parser(command, help=help_text).add_argument("config", type=Path, metavar="YAML")
