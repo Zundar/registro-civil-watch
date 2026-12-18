@@ -10,9 +10,10 @@ from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 
+from . import ai
 from .login import sign_in
-from .agenda import labels_path, write_labels
-from .booking import booking_journal, record
+from .agenda import labels_path, question_labels, write_labels
+from .booking import answer_arithmetic, booking_journal, record
 from .browser import ProfileBusy, profile_control
 from .config import Config, ConfigError
 
@@ -29,6 +30,9 @@ class SessionStatus(StrEnum):
     APPLICATION_UNVERIFIED = "APPLICATION_UNVERIFIED"
     PENDING_PAYMENT = "PENDING_PAYMENT"
     AGENDA_READY = "AGENDA_READY"
+    AGENDA_FILLED = "AGENDA_FILLED"
+    QUESTION_UNRESOLVED = "QUESTION_UNRESOLVED"
+    AI_UNAVAILABLE = "AI_UNAVAILABLE"
 
 
 @dataclass(frozen=True)
@@ -134,19 +138,48 @@ def open_agenda(page, config: Config, stage_id: str | None) -> SessionReading:
     from playwright.sync_api import Error
 
     try:
-        page.goto(reading.agenda_url, wait_until="domcontentloaded", timeout=15_000)
-        html = page.wait_for_function(
-            """() => {
-                const labels = [...document.querySelectorAll('label[id^="lblpreg_"][for]')];
-                return !labels.length || labels.some(label => label.innerText.trim())
-                    ? document.documentElement.outerHTML : null;
-            }""",
-            timeout=15_000,
-        ).json_value()
-        write_labels(html, labels_path(config.session.profile_path))
-    except Error:
+        response = page.goto(reading.agenda_url, wait_until="domcontentloaded", timeout=15_000)
+        if not response or response.status != 200:
+            return SessionReading(SessionStatus.UNAVAILABLE)
+        if page.url.rstrip("/") != reading.agenda_url:
+            return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
+        labels = question_labels(page)
+        if not labels:
+            return SessionReading(SessionStatus.QUESTION_UNRESOLVED)
+        answers = {}
+        status = SessionStatus.AGENDA_FILLED
+        for qid, question in labels.items():
+            field = page.locator(f'input[id="{qid}"]')
+            if field.count() != 1 or not field.is_editable() or field.input_value():
+                status = SessionStatus.QUESTION_UNRESOLVED
+                break
+            value = answer_arithmetic(question)
+            if value is not None:
+                answer = str(value)
+            elif config.session.openai_model:
+                if page.url.rstrip("/") != reading.agenda_url:
+                    return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
+                try:
+                    answer = ai.ask(question, config)
+                except ai.InvalidAnswer:
+                    status = SessionStatus.QUESTION_UNRESOLVED
+                    break
+                except ai.AIUnavailable:
+                    status = SessionStatus.AI_UNAVAILABLE
+                    break
+                if question_labels(page) != labels or field.input_value():
+                    return SessionReading(SessionStatus.QUESTION_UNRESOLVED)
+            else:
+                status = SessionStatus.QUESTION_UNRESOLVED
+                break
+            if page.url.rstrip("/") != reading.agenda_url:
+                return SessionReading(SessionStatus.APPLICATION_UNVERIFIED)
+            field.fill(answer)
+            answers[qid] = answer
+        write_labels(labels, labels_path(config.session.profile_path), answers)
+        return SessionReading(status)
+    except (Error, OSError):
         return SessionReading(SessionStatus.UNAVAILABLE)
-    return reading
 
 
 def read_receipt(page, url: str) -> tuple[datetime, str] | None:

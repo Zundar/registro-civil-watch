@@ -83,7 +83,7 @@ def poll_session(config: Config, stage_id: str, get_page, once: bool, open_agend
             return 0
         if once:
             print(status, flush=True)
-            return int(status != SessionStatus.AGENDA_READY)
+            return int(status not in {SessionStatus.AGENDA_READY, SessionStatus.AGENDA_FILLED})
         if status != previous and "console" in config.notifications.channels:
             print(status, flush=True)
         login_notified = report_login(config, status, login_notified)

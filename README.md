@@ -89,6 +89,12 @@ Run `uv run --locked --extra browser registro-civil-watch browser-check config.y
 
 Each session command starts a fresh sandboxed Chromium on demand and closes it on exit. `session-watch` reuses one page and its cookies across polls within the process. No browser service, debugging port or previously opened tab is required.
 
+### Optional OpenAI integration
+
+`session-open` handles simple integer arithmetic locally. Leave `session.openai_model: null` for local processing only. To enable the fallback, set `openai_model: gpt-4.1-mini` under `session` in your YAML and put `OPENAI_API_KEY` in the private `.env` beside it or export it in the watcher's environment. No gateway or additional Python packages are required.
+
+Each unresolved question's text goes to the OpenAI Responses API with `store: false`. It may contain private data. Only one numeric answer is accepted. A timeout, temporary API failure or invalid answer can trigger up to two retries (1 and 2 seconds of backoff, 20-second socket timeout per attempt). A longer Retry-After takes precedence up to 20 seconds, beyond which the command stops retrying. Each call may incur charges. Retries never submit the form.
+
 ### Optional foreign-document login
 
 Set `session.document_country` to the foreign issuing country's two-letter lowercase code and `session.document_type` to the exact Spanish option. Automatic login is off by default.
@@ -103,7 +109,7 @@ Put a single `MEC_APPLICATION_ID=123456` line with the numeric stage ID in `.env
 
 - `session-check config.yaml` checks the exact application in the MEC inbox.
 - `session-watch config.yaml` checks every 600 seconds by default. If login is required it waits an hour. Telegram can report login expiry and recovery.
-- `session-open config.yaml` also opens the verified Agenda stage once and extracts question labels before closing. It does not submit the form.
+- `session-open config.yaml` also opens the verified Agenda stage once and fills empty question fields before closing. It returns `AGENDA_FILLED` on success. Unrecognized questions (`QUESTION_UNRESOLVED`) and model failures (`AI_UNAVAILABLE`) return a nonzero exit code. The local `.agenda.txt` snapshot beside the profile contains questions and any filled answers. It does not submit the form.
 
 The public calendar runs independently with `run`.
 

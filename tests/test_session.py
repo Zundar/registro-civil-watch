@@ -93,7 +93,7 @@ def test_periodic_session_checks_are_independent(monkeypatch, tmp_path, capsys):
     source = Path(__file__).resolve().parents[1] / "config.example.yaml"
     path = tmp_path / "config.yaml"
     monkeypatch.setenv("MEC_APPLICATION_ID", "250001")
-    path.write_text(source.read_text().replace("enabled: false", "enabled: true", 1).replace("[console]", "[console, telegram]"))
+    path.write_text(source.read_text().replace("  enabled: false", "  enabled: true", 1).replace("[console]", "[console, telegram]"))
     outcomes = iter(["LOGIN_REQUIRED", "LOGIN_REQUIRED", "UNAVAILABLE", "LOGIN_REQUIRED", "AGENDA_READY", "LOGIN_REQUIRED"])
     calls = []
     messages = []
@@ -184,11 +184,14 @@ def test_open_agenda_navigates_only_after_the_configured_application_is_verified
     config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
     page = Mock(url=INBOX)
     page.evaluate.return_value = inbox(row())
-    page.wait_for_function.return_value.json_value.return_value = inbox(row())
-    page.goto.return_value = SimpleNamespace(status=200)
+    page.wait_for_function.return_value.json_value.return_value = []
+    def goto(url, **kwargs):
+        page.url = url
+        return SimpleNamespace(status=200)
+    page.goto.side_effect = goto
     monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(Error=RuntimeError))
 
-    assert open_agenda(page, config, "250001").status == SessionStatus.AGENDA_READY
+    assert open_agenda(page, config, "250001").status == SessionStatus.QUESTION_UNRESOLVED
     assert [call.args[0] for call in page.goto.call_args_list] == [
         INBOX, "https://bpmgob.mec.gub.uy/etapas/ejecutar/250001",
     ]
@@ -199,12 +202,61 @@ def test_open_agenda_navigates_only_after_the_configured_application_is_verified
     page.goto.assert_called_once_with(INBOX, wait_until="domcontentloaded", timeout=15_000)
 
 
+@pytest.mark.parametrize(("question", "allowed", "answer", "status"), [
+    ("¿Cuánto es 9 dividido entre 3?", True, "3", SessionStatus.AGENDA_FILLED),
+    ("¿Cuánto es 9 menos 9?", False, "0", SessionStatus.AGENDA_FILLED),
+    ("Unknown", False, None, SessionStatus.QUESTION_UNRESOLVED),
+    ("¿Cuántas patas tiene un perro?", True, "4", SessionStatus.AGENDA_FILLED),
+    ("Ambiguous", True, None, SessionStatus.QUESTION_UNRESOLVED),
+    ("Changed", True, None, SessionStatus.QUESTION_UNRESOLVED),
+    ("Failure", True, None, SessionStatus.AI_UNAVAILABLE),
+])
+def test_agenda_answers(monkeypatch, tmp_path, question, allowed, answer, status):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from registro_civil_watch import ai
+    from registro_civil_watch.config import load_config
+    from registro_civil_watch.session import open_agenda
+
+    config = load_config(Path(__file__).resolve().parents[1] / "config.example.yaml")
+    config.session.profile_path = tmp_path / "chrome"
+    config.session.openai_model = "test-model" if allowed else None
+    page = Mock()
+    def goto(url, **kwargs):
+        page.url = url
+        return Mock(status=200)
+    page.goto.side_effect = goto
+    page.evaluate.return_value = inbox(row())
+    page.wait_for_function.return_value.json_value.return_value = [["119093", question]]
+    if question == "Changed":
+        page.wait_for_function.return_value.json_value.side_effect = [[["119093", question]], [["119093", "new"]]]
+    field = page.locator.return_value
+    field.count.return_value = 1
+    field.input_value.return_value = ""
+    errors = {"Failure": ai.AIUnavailable, "Ambiguous": ai.InvalidAnswer}
+    ask = Mock(return_value="4", side_effect=errors.get(question))
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", SimpleNamespace(Error=RuntimeError))
+    monkeypatch.setattr(ai, "ask", ask)
+    assert open_agenda(page, config, "250001").status == status
+    if allowed and not question.startswith("¿Cuánto es"):
+        ask.assert_called_once_with(question, config)
+    else:
+        ask.assert_not_called()
+    if answer is None:
+        field.fill.assert_not_called()
+    else:
+        field.fill.assert_called_once_with(answer)
+        assert (tmp_path / "chrome.agenda.txt").read_text().endswith(f"\t{answer}\n")
+
+
+
 def test_session_open_command_dispatches_one_verified_open(monkeypatch, tmp_path):
     from registro_civil_watch import __main__ as cli
 
     source = Path(__file__).resolve().parents[1] / "config.example.yaml"
     path = tmp_path / "config.yaml"
-    path.write_text(source.read_text().replace("enabled: false", "enabled: true", 1))
+    path.write_text(source.read_text().replace("  enabled: false", "  enabled: true", 1))
     monkeypatch.setenv("MEC_APPLICATION_ID", "250001")
     calls = []
     monkeypatch.setattr(cli, "run_session",

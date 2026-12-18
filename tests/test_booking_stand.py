@@ -199,3 +199,27 @@ def test_open_receipt_precedes_inbox_and_stops_booking_after_restart(page, profi
     assert book_next(profile, APPLICATION, NOW, read, submit, auto_reserve=True) == BookingStatus.PENDING_PAYMENT
     read.assert_not_called()
     submit.assert_not_called()
+
+
+def test_open_delayed_agenda_in_chromium(page, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from registro_civil_watch import session
+
+    url = "https://agenda.invalid/etapas/ejecutar/250001"
+    reading = session.SessionReading(session.SessionStatus.AGENDA_READY, url)
+    monkeypatch.setattr(session, "read_inbox", lambda *args: reading)
+    config = SimpleNamespace(session=Session(profile_path=tmp_path / "profile"))
+    page.route("**/*", lambda route: route.fulfill(content_type="text/html; charset=utf-8", body="""
+        <label hidden id="lblpreg_2" for="2">Ignore</label>
+        <input id="1">
+        <script>setTimeout(() => document.body.insertAdjacentHTML('beforeend',
+          '<label id="lblpreg_1" for="1">¿Cuánto es 4 menos 4?</label>'), 100)</script>
+    """))
+    assert session.open_agenda(page, config, APPLICATION).status == session.SessionStatus.AGENDA_FILLED
+    assert page.locator("input").input_value() == "0"
+    page.unroute("**/*")
+    page.route("**/*", lambda route: route.fulfill(content_type="text/html", body="""
+        <label id="lblpreg_1" for="1">7 + 5</label><input id="1" value="42">
+    """))
+    assert session.open_agenda(page, config, APPLICATION).status == session.SessionStatus.QUESTION_UNRESOLVED
+    assert page.locator("input").input_value() == "42"
