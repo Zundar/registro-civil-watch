@@ -469,3 +469,91 @@ def test_agent_runs_in_background_and_coalesces_new_slots(tmp_path, monkeypatch)
     monkeypatch.setattr(cli, "monitor", watch)
     assert cli.run_calendar(config, False) == 0
     assert calls == [1]
+
+
+def test_missing_issuer_recovers_once_and_reuses_context(monkeypatch):
+    from registro_civil_watch import monitor as m
+
+    error = ssl.SSLCertVerificationError()
+    error.verify_code = 20
+    calls = []
+    def get(request, timeout):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise URLError(error)
+        return Response(page(warning=warning()).encode())
+
+    client = CalendarClient(load_config(EXAMPLE), get=get)
+    refreshed = []
+    monkeypatch.setattr(m, "refresh_issuer", lambda context, timeout: refreshed.append((context, timeout)), raising=False)
+    assert client.check(NOW).status == CLOSED
+    assert client.check(NOW).status == CLOSED
+    assert refreshed == [(client.context, client.config.http.timeout_seconds)]
+    assert calls == [str(client.config.calendar.url)] * 3
+
+
+@pytest.mark.parametrize("code,host,attempts", [
+    (20, "sae.mec.gub.uy", 2), (21, "sae.mec.gub.uy", 2),
+    (10, "sae.mec.gub.uy", 1), (62, "sae.mec.gub.uy", 1), (20, "other.invalid", 1),
+])
+def test_issuer_retry_is_scoped_and_bounded(monkeypatch, code, host, attempts):
+    config = load_config(EXAMPLE)
+    config.calendar.url = config.calendar.url.__class__(f"https://{host}/")
+    error = ssl.SSLCertVerificationError()
+    error.verify_code = code
+    calls = []
+
+    def get(request, timeout):
+        calls.append(request)
+        raise URLError(error)
+
+    monkeypatch.setattr("registro_civil_watch.monitor.refresh_issuer", lambda *_: None)
+    result = CalendarClient(config, get=get).check(NOW)
+    assert result == Reading(UNKNOWN, reason="TLS verification failed")
+    assert len(calls) == attempts
+
+
+@pytest.mark.parametrize("case", ["valid", "root", "non-ca", "wrong-key", "oversize", "foreign-url", "broken"])
+def test_auto_issuer(monkeypatch, case):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from registro_civil_watch import monitor as m
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    ca = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Intermediate")])
+    other = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Other")])
+    base = (x509.CertificateBuilder().serial_number(1).public_key(key.public_key())
+            .not_valid_before(datetime(2026, 1, 1)).not_valid_after(datetime(2028, 1, 1)))
+    issuer = (base.subject_name(ca).issuer_name(ca if case == "root" else other)
+              .add_extension(x509.BasicConstraints(ca=case != "non-ca", path_length=None), True)
+              .sign(key, hashes.SHA256()))
+    url = "test.repository.certum.pl/issuer.cer"
+    aia = x509.AuthorityInformationAccess([x509.AccessDescription(
+        x509.AuthorityInformationAccessOID.CA_ISSUERS,
+        x509.UniformResourceIdentifier("http://" + url + (".invalid" if case == "foreign-url" else "")))])
+    leaf = (base.subject_name(other).issuer_name(ca).add_extension(aia, False)
+            .sign(ec.generate_private_key(ec.SECP256R1()) if case == "wrong-key" else key, hashes.SHA256()))
+    der = issuer.public_bytes(serialization.Encoding.DER)
+    data = {"oversize": b"x" * 65537, "broken": b"invalid"}.get(case, der)
+    requests = []
+
+    def download(address, timeout):
+        requests.append((address, timeout))
+        return Response(data)
+
+    def certificate(address, timeout):
+        assert address == ("sae.mec.gub.uy", 443) and timeout == 15
+        return leaf.public_bytes(serialization.Encoding.PEM).decode()
+
+    monkeypatch.setattr(ssl, "get_server_certificate", certificate)
+    monkeypatch.setattr(m, "build_opener", lambda handler: SimpleNamespace(open=download))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    if case == "valid":
+        m.refresh_issuer(context, 15)
+        assert context.get_ca_certs(binary_form=True) == [der]
+    else:
+        with pytest.raises(URLError):
+            m.refresh_issuer(context, 15)
+        assert not context.get_ca_certs()
+    assert requests == ([] if case == "foreign-url" else [("https://" + url, 15)])

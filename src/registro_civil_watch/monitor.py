@@ -9,12 +9,16 @@ from hashlib import sha256
 import json
 from math import ceil
 from pathlib import Path
+import re
 import sqlite3
 import ssl
 from time import time
 from urllib.parse import parse_qs, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
+
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 
 from .calendar import UNKNOWN, Reading, parse_calendar
 from .config import Config, ConfigError, Notifications
@@ -62,11 +66,55 @@ def tls_context(path: Path | None) -> ssl.SSLContext:
     return context
 
 
+SAE_HOST = "sae.mec.gub.uy"
+
+
+def issuer_url(leaf: x509.Certificate) -> str:
+    aia = leaf.extensions.get_extension_for_class(x509.AuthorityInformationAccess).value
+    for item in aia:
+        if item.access_method == x509.AuthorityInformationAccessOID.CA_ISSUERS:
+            # The unverified leaf must never choose an arbitrary network destination.
+            match = re.fullmatch(r"https?://([a-z0-9-]+\.repository\.certum\.pl/[a-z0-9-]+\.cer)",
+                                 str(item.access_location.value))
+            if match:
+                return "https://" + match[1]
+    raise ValueError("Unsupported issuer repository")
+
+
+def refresh_issuer(context: ssl.SSLContext, timeout: int) -> None:
+    try:
+        pem = ssl.get_server_certificate((SAE_HOST, 443), timeout=timeout)
+        leaf = x509.load_pem_x509_certificate(pem.encode())
+        with build_opener(NoRedirect()).open(issuer_url(leaf), timeout=timeout) as response:
+            data = response.read(65536)
+        if len(data) == 65536:
+            raise ValueError("Oversized issuer certificate")
+        issuer = x509.load_der_x509_certificate(data)
+        if issuer.subject == issuer.issuer or not issuer.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+            raise ValueError("Expected an intermediate CA")
+        leaf.verify_directly_issued_by(issuer)
+        context.load_verify_locations(cadata=data)
+    except (ValueError, InvalidSignature, UnsupportedAlgorithm, x509.ExtensionNotFound,
+            x509.DuplicateExtension, x509.UnsupportedGeneralNameType, HTTPException, OSError) as exc:
+        raise URLError(ssl.SSLError("Cannot refresh SAE issuer")) from exc
+
+
 class CalendarClient:
     def __init__(self, config: Config, get=None):
         self.config = config
         self.context = tls_context(config.http.tls_intermediates)
         self.get = get or build_opener(HTTPSHandler(context=self.context), NoRedirect()).open
+
+    def open_calendar(self, request):
+        timeout = self.config.http.timeout_seconds
+        try:
+            return self.get(request, timeout=timeout)
+        except URLError as error:
+            # OpenSSL 20/21 indicate a missing issuer, never retry other TLS failures.
+            if request.host != SAE_HOST or getattr(error.reason, "verify_code", None) not in (20, 21):
+                raise
+        refresh_issuer(self.context, timeout)
+        return self.get(request, timeout=timeout)
 
     def check(self, now: datetime) -> Reading:
         request = Request(str(self.config.calendar.url), headers={
@@ -74,7 +122,7 @@ class CalendarClient:
             "User-Agent": "RegistroCivilWatch",
         }, method="GET")
         try:
-            with self.get(request, timeout=self.config.http.timeout_seconds) as response:
+            with self.open_calendar(request) as response:
                 html = self.read_html(response)
         except HTTPError as error:
             with error:
