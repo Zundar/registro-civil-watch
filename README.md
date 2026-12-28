@@ -1,154 +1,283 @@
-# Registro Civil Watch
+<p align="center">
+  <img src="assets/readme/logo.svg" alt="Registro Civil Watch calendar with a sun clock set to 09:30" width="140">
+</p>
 
-Watch Uruguay's public Registro Civil appointment calendar for holders of foreign birth certificates. The default v4 configuration reports availability changes to the console.
+# Registro Civil Watch — Appointment alerts for Uruguay
 
-## Run from source
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-6942D5.svg)](pyproject.toml)
+[![GitHub stars](https://img.shields.io/github/stars/Zundar/registro-civil-watch?style=social)](https://github.com/Zundar/registro-civil-watch/stargazers)
 
-Install Python 3.11 or later and [uv](https://docs.astral.sh/uv/), then run from the checkout.
+Registering your own foreign birth certificate in Montevideo? **Registro Civil Watch** checks the [public appointment calendar](https://sae.mec.gub.uy/sae/agendarReserva/Paso1.xhtml?e=9&a=82) and shows new times in your terminal. Enable [**Telegram alerts**](#-telegram-alerts) to get a message with the times and a link to your [MEC inbox](https://bpmgob.mec.gub.uy/etapas/inbox).
 
-```sh
-uv sync --locked --no-dev
-uv run --locked --no-dev registro-civil-watch check-config config.example.yaml
+The [sample configuration](config.example.yaml) watches *Inscripción Extranjeros Exclusiva para Titulares* at **Av. Uruguay 933** (office 213). Public monitoring needs no account, browser or API key.
+
+> ## 🪄 Let AI set it up
+>
+> Paste this into a coding assistant with terminal access.
+>
+> > Clone https://github.com/Zundar/registro-civil-watch into a new directory. Run the offline configuration check in the README and show me the result. Stop before contacting the calendar.
+>
+> [Skip to manual setup](#-quick-start)
+
+## 📅 What will I see?
+
+In this [test run](tests/test_monitor.py#L293-L318), the first check finds a 09:15 slot. A minute later, the watcher prints just the new 09:30 slot. When the third check fails, both times stay on record.
+
+```text
+OPEN
+  2026-12-31T09:15-03:00
+OPEN
+  2026-12-31T09:30-03:00
+UNKNOWN
 ```
 
-The configuration check runs offline and returns exit status 2 for an unreadable file or invalid setting. Use `check-once` to make one public GET, or `run` to watch continuously.
+| Result | What it means |
+| --- | --- |
+| `OPEN` | The calendar lists appointments. Times are local to Montevideo. |
+| `CLOSED` | The office reports no available slots. |
+| `UNKNOWN` | The check was inconclusive. The watcher keeps the last verified list. |
+
+## ❓ FAQ
+
+**Will an alert book an appointment?**
+No. The default `notify_only` mode leaves booking to you. An opening can disappear before you reach MEC. [Automatic booking](#-automatic-booking) requires separate setup.
+
+**How often does it check?**
+By default, the watcher waits 60 seconds after a successful poll. It backs off after errors and respects the server’s `Retry-After` deadline.
+
+**Why did I get `UNKNOWN (queue cooldown)`?**
+The next poll is due later. Watchers on the same host share the queue’s waiting period by default. The `run` command retries automatically.
+
+## 🚀 Quick start
+
+Install **Python 3.11+** and [uv](https://docs.astral.sh/uv/). Run this from the repository root. On first use, uv installs the locked dependencies. The configuration check itself runs offline.
 
 ```sh
-uv run --locked --no-dev registro-civil-watch check-once config.example.yaml
-uv run --locked --no-dev registro-civil-watch run config.example.yaml
+uv run --locked --no-dev \
+  registro-civil-watch \
+  check-config config.example.yaml
 ```
 
-The watcher distinguishes `OPEN`, `CLOSED`, and `UNKNOWN`. Verified observations update the SQLite snapshot. An uncertain response preserves the previous slot list. The continuous watcher waits 60 seconds after each successful check by default and backs off after errors while respecting `Retry-After`. Stop it with Ctrl-C.
+You should see `Configuration OK (notify_only, console).` An unreadable or invalid configuration returns exit code 2.
 
-The public watcher runs independently of Chrome and MEC login. In `data/state.sqlite3`, `slot_history` records each observed addition and removal alongside the latest snapshot. The first observation counts all visible slots as additions. The watcher prunes events older than `state.history_days` (default 30) on each poll. Inspect recent changes with
+**Start watching** and press Ctrl+C to stop.
 
 ```sh
-sqlite3 data/state.sqlite3 "SELECT datetime(observed_at, 'unixepoch') AS observed_utc, event, slot FROM slot_history ORDER BY id DESC LIMIT 20"
+uv run --locked --no-dev \
+  registro-civil-watch \
+  run config.example.yaml
 ```
 
-## Telegram alerts
+**For a single check**, use `check-once` instead. It prints all visible times, updates the snapshot and exits with code 1 on `UNKNOWN`. With Telegram enabled, it queues eligible alerts for `run` without sending them.
 
-Set `notifications.channels` to `[console, telegram]` or `[telegram]` in your private YAML. Export `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, plus `TELEGRAM_MESSAGE_THREAD_ID` for a forum topic. You may also set these values in the private `.env` beside the YAML. For Compose, mount your private YAML and pass these variables into the container.
+```sh
+uv run --locked --no-dev \
+  registro-civil-watch \
+  check-once config.example.yaml
+```
 
-`run` sends new slots in Montevideo time with a link to the MEC inbox. The first snapshot, a transition from empty to open, and additions to an open calendar use `notify_on_first_open`, `notify_on_reopen`, and `notify_on_new_slots` respectively. Failed deliveries retry on the next verified poll while the slots remain available. A lost acknowledgement can cause a duplicate. `check-once` updates the snapshot and queues eligible changes for `run` without sending messages.
+<details>
+<summary><strong>Run with Docker Compose</strong></summary>
 
-## Run in a container
+[Compose](compose.yaml) mounts the sample read-only. The default command checks it offline as an unprivileged user.
 
 ```sh
 docker compose build
 docker compose run --rm watcher
 ```
 
-Compose mounts the sample YAML read-only. The default command checks the sample configuration offline as an unprivileged user. Before starting continuous monitoring on a Docker host, make `data` writable by the container user. Use your regular local user ID to share state and queue coordination between the CLI and Compose.
+For continuous monitoring, make `data/` writable by the container user. On Linux, use your own UID and GID to share state with the CLI.
 
 ```sh
 mkdir -p data
-WATCHER_UID="$(id -u)" WATCHER_GID="$(id -g)" docker compose run --rm watcher run /config/config.yaml
+WATCHER_UID="$(id -u)" \
+WATCHER_GID="$(id -g)" \
+  docker compose run --rm watcher \
+  run /config/config.yaml
 ```
 
-Keep the same coordination directory for any configurations that read the same queue on this host, even when their snapshot databases differ. By default it is `data/coordination` beside the YAML and includes the last `Retry-After` deadline.
+For Telegram, mount your private YAML read-only in place of the sample and pass the Telegram variables into the container.
 
-## Configuration
+</details>
 
-Copy `config.example.yaml` to `config.yaml` before editing. The v4 YAML uses the following sections.
+## 🔔 Telegram alerts
 
-| Section | Settings |
+1. Copy [`config.example.yaml`](config.example.yaml) to `config.yaml`. Under `notifications`, set `channels: [console, telegram]` or `channels: [telegram]`.
+2. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. For a forum topic, also set `TELEGRAM_MESSAGE_THREAD_ID`. Export them or use a private `.env` beside the YAML.
+3. Check the settings and start the watcher with your private configuration.
+
+```sh
+uv run --locked --no-dev \
+  registro-civil-watch \
+  check-config config.yaml
+uv run --locked --no-dev \
+  registro-civil-watch \
+  run config.yaml
+```
+
+The bot sends new slots in Montevideo time with a link to MEC. By default, it also reports three consecutive failed checks and subsequent recovery.
+
+<details>
+<summary><strong>Which openings trigger an alert?</strong></summary>
+
+| When a slot appears | Setting under `notifications` |
 | --- | --- |
-| `version`, `timezone` | Schema version 4 and appointment time zone `America/Montevideo` |
-| `calendar` | Public HTTPS calendar, expected title and office, public entry point to the booking inbox |
-| `schedule`, `http` | Positive integer intervals, response limits, and optional TLS chain file |
-| `state` | SQLite snapshot path, queue coordination directory, and history retention in days |
-| `booking`, `session`, `recovery` | Monitor mode, optional dedicated browser access, and disabled model recovery |
-| `notifications` | Console and optional Telegram channels, change flags, and error threshold |
+| On the first snapshot | `notify_on_first_open` |
+| After an empty calendar | `notify_on_reopen` |
+| While other slots are available | `notify_on_new_slots` |
 
-Relative database and TLS paths resolve against the directory of the YAML file. When `sae.mec.gub.uy` omits its issuer, the watcher retrieves the intermediate certificate from the Certum repository over HTTPS without redirects. It checks that the intermediate signed the server certificate, keeps it in memory for this client, and retries the request once. A restart repeats discovery if needed. An unsupported issuer or failed verification produces `UNKNOWN`. For other issuers, set `http.tls_intermediates` to a PEM file of intermediates obtained from the issuing CA. The watcher still validates the hostname and requires a chain to a system-trusted root. In Compose, mount the PEM and your configuration read-only. The check rejects unknown or duplicate keys, explicit YAML tags, and values of the wrong type.
+All three default to `true`. Failed deliveries retry on the next verified poll while the slot remains available. A lost acknowledgement can cause a duplicate. The watcher uses the Bot API directly. Avoid running a second Telegram updates consumer.
 
-Store integration credentials and the application identifier in environment variables when using integrations that require them. The blank `.env.example` lists their names. Keep filled env files, browser profiles, state, and documents outside version control and container build contexts. Public monitoring requires no credentials and reads only the public calendar.
+</details>
 
-## Optional browser
+## ⚙️ Configuration and history
 
-The public watcher requires only the regular install. To use the browser commands, install the browser extra.
+Start with the [v4 YAML](config.example.yaml). Relative paths resolve from the YAML directory. The validator rejects unknown or duplicate keys, explicit YAML tags and incorrect types.
+
+**Keep private data local.** [`.env.example`](.env.example) lists the variable names. The watcher user must own `.env` (mode `0600`). Write one literal `KEY=value` per line without quotes, expansion or inline comments. Exported values take precedence. Never source the file. Keep credentials, application IDs, state and documents out of Git, build contexts, logs and shared backups.
+
+<details>
+<summary><strong>SQLite history and shared polling limits</strong></summary>
+
+The first verified snapshot counts every visible slot as an addition. Each poll prunes events older than `state.history_days` (default 30). To see the latest changes, run this from the sample configuration directory.
+
+```sh
+sqlite3 data/state.sqlite3 "
+  SELECT datetime(observed_at,
+           'unixepoch') AS observed_utc,
+         event, slot
+  FROM slot_history
+  ORDER BY id DESC LIMIT 20"
+```
+
+Keep the same `state.coordination_directory` (default `data/coordination`) for every watcher reading the same queue on a host, even with different `state.database` paths. It stores the next allowed poll time across restarts.
+
+</details>
+
+<details>
+<summary><strong>TLS certificate troubleshooting</strong></summary>
+
+If `sae.mec.gub.uy` omits its issuer, the watcher fetches the intermediate from Certum over HTTPS without redirects. It verifies the issuer’s signature on the server certificate, keeps the intermediate in memory and retries once. Discovery repeats after a restart if needed.
+
+An unsupported issuer or failed verification yields `UNKNOWN`. For another issuer, set `http.tls_intermediates` to a PEM file of intermediates from the issuing CA. Mount it read-only in Compose. Hostname verification and a chain to a system-trusted root remain mandatory.
+
+</details>
+
+<details>
+<summary><strong>Optional logs and traces</strong></summary>
+
+Set the relevant variables from [`.env.example`](.env.example) using HTTPS base endpoints without the signal path.
+
+- **Grafana Cloud Loki** receives state changes and agent events. Set `GRAFANA_CLOUD_OTLP_ENDPOINT` (including `/otlp`), `GRAFANA_CLOUD_OTLP_INSTANCE_ID` and `GRAFANA_CLOUD_OTLP_API_KEY`.
+- **Better Stack** receives spans for polls, Agenda, agent runs and tools. Set `BETTERSTACK_OTLP_ENDPOINT` and `BETTERSTACK_OTLP_SOURCE_TOKEN`.
+
+The service name is `registro-civil-watch`. Exporters send operational names, status codes, timestamps and correlation IDs. Unchanged polls emit a timing span without a duplicate log. Delivery uses a bounded in-memory queue. Monitoring continues during outages.
+
+</details>
+
+## 🔐 Personal MEC access
+
+Skip this section for public alerts. The browser commands work with one existing application in your MEC inbox.
+
+> ⚠️ **`session-open` can change your application even in `notify_only` mode.** It clicks **Siguiente** once on the verified question form, selects the office and reads available dates. It stops before choosing a date, booking or paying.
+
+<details>
+<summary><strong>Install Chromium and configure an existing application</strong></summary>
 
 ```sh
 uv sync --locked --extra browser
-uv run --locked --extra browser playwright install chromium
+uv run --locked --extra browser \
+  playwright install chromium
 ```
 
-Use this section in your private configuration. Remove the legacy `connection` and `cdp_url` settings. Keep `profile_path` unchanged so the existing booking journal remains available. This private directory holds application state and is never passed to Chromium.
+Replace the `session` section in your private `config.yaml`. Remove legacy `connection` and `cdp_url` fields. Preserve your existing `profile_path` so the booking journal stays available.
 
 ```yaml
 session:
   enabled: true
-  auto_login: true
-  document_country: ar
+  auto_login: false
+  document_country: null
   document_type: Pasaporte
+  openai_model: null
   profile_path: ./data/chrome
 ```
 
-Run `uv run --locked --extra browser registro-civil-watch browser-check config.yaml` to check JavaScript on a neutral page. Local Chromium runs with sandboxing enabled.
-
-Each session command starts a fresh sandboxed Chromium on demand and closes it on exit. `session-watch` reuses one page and its cookies across polls within the process. No browser service, debugging port or previously opened tab is required.
-
-### Optional OpenAI integration
-
-`session-open` handles simple integer arithmetic locally. If `OPENAI_API_KEY` is set in the environment or in the private `.env` beside your YAML, unresolved questions automatically use `gpt-4.1-mini`. Set `openai_model: null` under `session` to disable this even with a key present. With a missing or blank key, unresolved questions return `QUESTION_UNRESOLVED` without a network call. No gateway or additional Python packages are required.
-
-When enabled, each unresolved question's text goes to the OpenAI Responses API with `store: false`. It may contain private data. Only one numeric answer is accepted. A timeout, temporary API failure or invalid answer can trigger up to two retries (1 and 2 seconds of backoff, 20-second socket timeout per attempt). A longer Retry-After takes precedence up to 20 seconds, beyond which the command stops retrying. Each call may incur charges. Retries never submit the form.
-
-### Optional foreign-document login
-
-Set `session.document_country` to the foreign issuing country's two-letter lowercase code and `session.document_type` to the exact Spanish option. Automatic login is off by default.
-
-Put the document number in `MEC_USERNAME`, the password in `MEC_PASSWORD`, and the selected stage in `MEC_APPLICATION_ID` in a private `.env` beside the YAML. Use mode `0600` and the account running the watcher. Exported values take precedence. Each line uses literal `KEY=value` syntax without quoting, shell expansion or inline comments. Never source the file in a shell. Keep this plaintext file out of Git, backups, logs and browser traces. Older installations should transfer the login values from their previous private file and remove that file after verifying access.
-
-On redirect to the ID Uruguay login page, the watcher selects Usuario Gub.uy and the foreign-document flow. It verifies the application again on return to MEC. Failed sign-in or a second factor leaves `LOGIN_REQUIRED`. The running watcher allows one attempt until Agenda is verified again. Restarting or running a one-shot command permits another attempt. Confirmed reservations still take precedence over sign-in.
-
-### MEC session checks
-
-Put a single `MEC_APPLICATION_ID=123456` line with the numeric stage ID in `.env` next to the YAML. An exported `MEC_APPLICATION_ID` takes precedence. The watcher reads the ID once at startup. Restart it to switch applications.
-
-- `session-check config.yaml` checks the exact application in the MEC inbox.
-- `session-watch config.yaml` checks every 600 seconds by default. If login is required it waits an hour. Telegram can report login expiry and recovery.
-- `session-open config.yaml` submits the verified question form once using **Siguiente**. Run it only when you intend to advance that application. The command requires one certificate and previously accepted terms. It selects the configured office, reads the personal calendar and stops before selecting a date, booking a slot or paying. This command can change server state even in `notify_only` mode.
-
-`CALENDAR_EMPTY` means the office returned an empty availability list. `CALENDAR_DATES` prints the calendar dates in ascending order (YYYY-MM-DD). Times are not checked at this stage. A missing or inconsistent calendar returns `UNAVAILABLE`. A verified receipt returns `PENDING_PAYMENT`. An unsuccessful question step ends this run. It does not block future calendar visits. Only an uncertain final booking returns `BOOKING_UNCONFIRMED` and prevents another booking attempt. The local `.agenda.txt` snapshot beside the profile contains questions and any filled answers.
-
-The public calendar runs independently with `run`.
-
-### Optional single-reservation agent
-
-The default `booking.mode: notify_only` never launches a booking agent. **Setting `booking.mode: auto_reserve` authorizes a real reservation** for the stage in `MEC_APPLICATION_ID`. Use the browser extra, enable the session and automatic login, and configure OpenAI as above. Use one persistent private profile directory per deployment. The agent currently supports only the verified single-certificate procedure at office 213. Keep `auto_payment: false`.
-
-Run `uv run --locked --extra browser registro-civil-watch run config.yaml`. A public opening at startup or newly added times trigger one background worker. Public polling continues independently. Neither `check-once` nor `session-open` starts the slot agent. The agent uses the same authenticated page throughout a pass. The agent has one Playwright tool and up to 16 turns. It writes Python Playwright expressions with its own selectors, such as `page.get_by_role("button", name="10:15").click()`. Interactions run on the live tab. Inspection, JavaScript and screenshots use a filtered offline DOM copy, so layout may differ. Visible form text can be sent to OpenAI. The tool restricts browser profile access, files, navigation and outgoing requests. The application checks the earliest observed future time in Montevideo and submits only after verifying the date, time and Agenda form.
-
-The agent writes a private `agent.jsonl` inside `session.profile_path` with timestamps, event types, calendar response status, dates, times, method names and outcomes. It excludes raw pages, response bodies and credentials. A booking intent is saved immediately before the final confirmation click. A confirmed receipt prevents further bookings for that stage. A pending submission allows a read-only check via the inbox link, never a blind resubmission. A newly displayed question alone cannot rule out an existing booking. There is no automatic payment. The positive availability flow has been exercised on a local stand and still needs verification against live available slots.
-
-### Optional operational reporting
-
-Telegram uses the Bot API directly. The continuous watcher reports new public slots, sustained calendar errors and recovery. With automatic booking it also reports an agent start, a stop or an unconfirmed result, and a confirmed appointment time with a payment reminder. Do not run a second Telegram updates consumer.
-
-To enable cloud reporting, set the corresponding group of values from `.env.example` in the private environment. Use HTTPS base endpoints without the signal path.
-
-- Grafana Cloud Loki receives state changes and agent events via `GRAFANA_CLOUD_OTLP_ENDPOINT` (including `/otlp`), `GRAFANA_CLOUD_OTLP_INSTANCE_ID` and `GRAFANA_CLOUD_OTLP_API_KEY`.
-- Better Stack receives OTLP spans for polls, Agenda, agent runs and tools via `BETTERSTACK_OTLP_ENDPOINT` and `BETTERSTACK_OTLP_SOURCE_TOKEN`.
-
-The service name is `registro-civil-watch`. Polls with the same state and slots emit a timing span without a duplicate log. Only operational names, status codes, timestamps and correlation IDs go to the exporters. Delivery is best effort with a bounded in-memory queue. Calendar monitoring continues if either destination is down.
-
-### Existing MEC reservation
-
-The first check consults `watcher-booking.sqlite3` in the configured state directory before starting Chromium. A saved confirmation for this ID returns `PENDING_PAYMENT` and prevents another submission. This is a historical result and does not verify current payment or expiry. During a run, a receipt on the current page is checked before navigating away. Keep the journal across restarts. A new process cannot recover a receipt from an old Chrome tab.
-
-## Secret checks
-
-Install Gitleaks 8.30.1 and enable the staged-file check once per clone. If a pre-commit hook already exists, merge the check into it.
-
 ```sh
-install -m 755 .githooks/pre-commit "$(git rev-parse --git-path hooks)/pre-commit"
+uv run --locked --extra browser \
+  registro-civil-watch \
+  browser-check config.yaml
 ```
 
-CI scans incoming commits before running tests and Docker checks. Keep real credentials and private state out of Git even when the scanner reports no findings.
+This checks JavaScript on a neutral page. Each session command opens fresh sandboxed Chromium as needed and closes it on exit. The private profile directory holds application state. Chromium never uses it as a browser profile.
 
-## Test
+Set `MEC_APPLICATION_ID` to the numeric **stage ID** in your private `.env`. Restart to switch applications.
+
+For automatic sign-in, set `auto_login: true`, use the issuing country’s lowercase two-letter code (e.g. `ar`) for `document_country` and match the exact Spanish `document_type`. Set `MEC_USERNAME` to the document number and `MEC_PASSWORD` to the password in `.env`.
+
+On redirect to ID Uruguay, the watcher uses **Usuario Gub.uy** and the foreign-document flow, then verifies the application again. Failed sign-in or a second factor leaves `LOGIN_REQUIRED`. The running session watcher tries once until it verifies Agenda again. Restarting or running a one-shot command permits another attempt.
+
+</details>
+
+<details>
+<summary><strong>Check the inbox and read personal dates</strong></summary>
+
+```sh
+uv run --locked --extra browser \
+  registro-civil-watch \
+  session-check config.yaml
+```
+
+- `session-check` verifies the selected stage in the inbox once.
+- `session-watch` reuses one page and its cookies. It checks every 600 seconds by default and waits an hour after `LOGIN_REQUIRED`. Telegram can report expiry and recovery.
+- Use `session-open` only if you intend to advance the application. It requires one certificate and previously accepted terms. The private `.agenda.txt` file beside the profile records questions and any filled answers.
+
+`CALENDAR_DATES` lists dates in ascending order (`YYYY-MM-DD`) without times. `CALENDAR_EMPTY` means the office returned an empty list. A missing or inconsistent calendar returns `UNAVAILABLE`. A failed question step leaves future visits possible.
+
+</details>
+
+<details>
+<summary><strong>Optional OpenAI processing and costs</strong></summary>
+
+`session-open` handles simple integer arithmetic locally. With `openai_model: null` or a missing or blank key, unresolved questions return `QUESTION_UNRESOLVED` without a model call.
+
+The sample YAML defaults to `session.openai_model: gpt-4.1-mini`. With a model and `OPENAI_API_KEY` configured, unresolved question text goes to the OpenAI Responses API with `store: false`. **Questions can contain private data. Each request may incur charges.** Only a single numeric answer is accepted.
+
+Temporary failures, timeouts and invalid answers can trigger two retries after 1 and 2 seconds, with a 20-second socket timeout per attempt. A longer `Retry-After` takes precedence up to 20 seconds. Beyond that the watcher stops retrying. Model retries never submit the form.
+
+</details>
+
+## 🎫 Automatic booking
+
+**Setting `booking.mode: auto_reserve` authorizes a real reservation** for the stage in `MEC_APPLICATION_ID`. Only the single-certificate procedure at office 213 is supported. Payment stays manual. The [local test](tests/test_booking_stand.py) covers a successful reservation. Booking a live opening remains unverified.
+
+<details>
+<summary><strong>Enable one reservation and protect against duplicate submissions</strong></summary>
+
+Set up the browser, automatic login and OpenAI access above. Use one persistent private `session.profile_path` per deployment and keep `auto_payment: false`. The agent may send visible form text and images of the filtered page to OpenAI.
+
+```sh
+uv run --locked --extra browser \
+  registro-civil-watch \
+  run config.yaml
+```
+
+An opening at startup or a newly available time triggers one background worker while public monitoring continues. Neither `check-once` nor `session-open` starts this worker.
+
+The agent has up to 16 turns. Playwright interactions use the live tab. Inspections, JavaScript and screenshots use a filtered offline copy whose layout may differ. Before submitting, the watcher verifies the Agenda form, date and earliest observed future time in Montevideo.
+
+**Keep `watcher-booking.sqlite3` inside `session.profile_path` across restarts.** The watcher records intent immediately before the final click.
+
+- `BOOKING_UNCONFIRMED` blocks resubmission. The watcher can check the receipt through the inbox. A new question alone cannot rule out a prior booking.
+- `PENDING_PAYMENT` can come from a saved confirmation before Chromium starts. It blocks another booking for that stage. Check MEC for current payment or expiry status.
+
+The watcher checks the current page for a receipt before leaving it. A new process cannot recover an old tab. The private `agent.jsonl` records timestamps, events, calendar status, dates, times, methods and outcomes. Telegram can report agent starts, stops, uncertain results and confirmed times with a payment reminder.
+
+</details>
+
+## 🧪 Development
+
+Run the offline tests and validate Compose.
 
 ```sh
 uv sync --locked
@@ -156,6 +285,14 @@ uv run --locked pytest -q
 docker compose config --quiet
 ```
 
-## License
+[CI](.github/workflows/ci.yml) scans incoming commits before testing and building the container. For staged-file checks, install Gitleaks 8.30.1 and enable the [pre-commit hook](.githooks/pre-commit) once per clone. If you already have a hook, merge the check into it instead of overwriting it.
 
-[MIT](LICENSE).
+```sh
+hooks=$(git rev-parse --git-path hooks)
+install -m 755 .githooks/pre-commit \
+  "$hooks/pre-commit"
+```
+
+## 📄 License
+
+[MIT](LICENSE)

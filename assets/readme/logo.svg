@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 144" width="144" height="144"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Registro Civil Watch</title>
+  <desc id="desc">An appointment calendar with a golden sun showing 9:30 in Montevideo.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2="1">
+      <stop stop-color="#137DE8"/>
+      <stop offset="1" stop-color="#6942D5"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="136" height="136" rx="32" fill="url(#sky)"/>
+  <g stroke="#fff" stroke-width="5" stroke-linecap="round">
+    <path d="M66 108H40a14 14 0 0 1-14-14V49a14 14 0 0 1 14-14h60a14 14 0 0 1 14 14v18"
+          fill="none" stroke-opacity=".85"/>
+    <path d="M28 55h84" stroke-opacity=".6"/>
+    <path d="M48 26v17m44-17v17"/>
+  </g>
+  <g fill="#fff">
+    <rect x="39" y="65" width="10" height="10" rx="3"/>
+    <rect x="57" y="65" width="10" height="10" rx="3" opacity=".6"/>
+    <rect x="75" y="65" width="10" height="10" rx="3"/>
+    <rect x="39" y="84" width="10" height="10" rx="3" opacity=".6"/>
+    <rect x="57" y="84" width="10" height="10" rx="3"/>
+  </g>
+  <g transform="translate(98 98)" fill="#FFDA5A" stroke-linecap="round">
+    <path d="M0-26v4M0 22v4M-26 0h4M22 0h4M-18.4-18.4l2.8 2.8M15.6 15.6l2.8 2.8M18.4-18.4l-2.8 2.8M-15.6 15.6l-2.8 2.8"
+          stroke="#FFDA5A" stroke-width="4"/>
+    <circle r="17"/>
+    <path d="M-8-2 0 0v10" fill="none" stroke="#1840A5" stroke-width="4" stroke-linejoin="round"/>
+  </g>
+</svg>
